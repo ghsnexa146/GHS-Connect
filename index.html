@@ -5,24 +5,22 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
     <title>PinDrop — Drop a Code. Talk in Secret.</title>
     <link rel="stylesheet" href="style.css">
-    <!-- Professional Vector Icons (Lucide) -->
     <script src="https://unpkg.com/lucide@latest"></script>
-    <!-- Firebase App & Realtime Database Compat SDK -->
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 </head>
-<body class="theme-default-light">
+<body>
 
-    <!-- Tab Switch / Anti-Capture Privacy Shield -->
+    <!-- Privacy Curtain on App Switch -->
     <div id="privacy-curtain" class="hidden">
         <div class="curtain-box">
             <i data-lucide="shield-alert" class="curtain-icon"></i>
             <h3>PinDrop Privacy Shield</h3>
-            <p>Content hidden while screen is inactive</p>
+            <p>Screen hidden while app is inactive</p>
         </div>
     </div>
 
-    <!-- App PIN Lock Screen (When App Lock is Enabled) -->
+    <!-- App PIN Lock Screen (Only when enabled in Settings) -->
     <div id="lock-overlay" class="hidden">
         <div class="lock-card">
             <div class="custom-logo-wrap">
@@ -30,21 +28,22 @@
                 <div class="logo-fallback"><i data-lucide="lock"></i></div>
             </div>
             <h2>PinDrop Locked</h2>
-            <p class="small-muted">Enter your Security PIN to unlock</p>
-            <input type="password" id="unlock-pin-input" placeholder="Enter PIN" maxlength="8" autocomplete="off">
+            <p class="small-muted" id="lock-subtitle">Enter your Security PIN to unlock</p>
+            <input type="password" id="unlock-pin-input" placeholder="Enter Security PIN" maxlength="8" autocomplete="off">
             <button id="unlock-app-btn" class="primary-btn">
                 <i data-lucide="unlock"></i>
-                <span>Unlock PinDrop</span>
+                <span>Unlock</span>
             </button>
+            <button id="cancel-chat-unlock-btn" class="secondary-btn hidden">Cancel</button>
         </div>
     </div>
 
     <div id="app-container">
 
-        <!-- ================= 1. ONBOARDING / CREATE PERMANENT PROFILE ================= -->
+        <!-- ================= 1. ONBOARDING / CREATE ACCOUNT ================= -->
         <section id="onboarding-screen" class="hidden">
             <div class="top-bar-clean">
-                <span class="version-chip">v2.0 Secure</span>
+                <span class="version-chip">PinDrop Secure</span>
                 <button id="onboard-about-btn" class="icon-btn" title="About PinDrop">
                     <i data-lucide="info"></i>
                 </button>
@@ -88,9 +87,10 @@
             </footer>
         </section>
 
-        <!-- ================= 2. HOME / PERMANENT CHATS LIST SCREEN ================= -->
+        <!-- ================= 2. HOME / CHATS LIST SCREEN ================= -->
         <section id="home-screen" class="hidden">
-            <header class="app-header">
+            <!-- Standard Header -->
+            <header id="home-normal-header" class="app-header">
                 <div class="header-brand">
                     <div class="header-logo-box">
                         <img src="logo.png" onerror="this.onerror=null;this.src='logo.jpg';this.onerror=function(){this.style.display='none';this.nextElementSibling.style.display='flex';}" alt="Logo">
@@ -102,26 +102,25 @@
                     </div>
                 </div>
                 <div class="header-actions">
-                    <button id="panic-lock-btn" class="icon-btn" title="Quick Lock App">
-                        <i data-lucide="lock"></i>
+                    <button id="toggle-select-mode-btn" class="icon-btn" title="Select Chats">
+                        <i data-lucide="check-square"></i>
                     </button>
                     <div class="menu-wrapper">
-                        <button id="home-menu-btn" class="icon-btn" title="Menu & Settings">
+                        <button id="home-menu-btn" class="icon-btn" title="Menu">
                             <i data-lucide="more-vertical"></i>
                         </button>
-                        <!-- Dropdown Menu Popup -->
                         <div id="home-dropdown" class="dropdown-menu hidden">
-                            <button class="dropdown-item" data-nav="profile">
-                                <i data-lucide="user"></i>
-                                <span>My Profile & ID</span>
+                            <button class="dropdown-item" id="dropdown-new-code-btn">
+                                <i data-lucide="key-round"></i>
+                                <span>New Secret Code</span>
                             </button>
-                            <button class="dropdown-item" data-nav="settings">
+                            <button class="dropdown-item" id="dropdown-archived-btn">
+                                <i data-lucide="archive"></i>
+                                <span>Archived Chats</span>
+                            </button>
+                            <button class="dropdown-item" id="dropdown-settings-btn">
                                 <i data-lucide="settings"></i>
-                                <span>Settings & Themes</span>
-                            </button>
-                            <button class="dropdown-item" data-nav="security">
-                                <i data-lucide="shield"></i>
-                                <span>Privacy & Security</span>
+                                <span>Settings & Profile</span>
                             </button>
                             <button class="dropdown-item" id="dropdown-about-btn">
                                 <i data-lucide="info"></i>
@@ -132,21 +131,50 @@
                 </div>
             </header>
 
-            <!-- Search Saved Chats -->
+            <!-- Bulk Selection Action Header -->
+            <header id="home-select-header" class="app-header select-bar hidden">
+                <div class="header-left">
+                    <button id="exit-select-mode-btn" class="icon-btn" title="Cancel Selection">
+                        <i data-lucide="x"></i>
+                    </button>
+                    <h2 id="selected-count-label">0 Selected</h2>
+                </div>
+                <div class="header-actions">
+                    <button id="select-all-btn" class="icon-btn" title="Select All">
+                        <i data-lucide="list-checks"></i>
+                    </button>
+                    <button id="bulk-lock-btn" class="icon-btn" title="Lock / Unlock Selected">
+                        <i data-lucide="lock"></i>
+                    </button>
+                    <button id="bulk-archive-btn" class="icon-btn" title="Archive / Unarchive Selected">
+                        <i data-lucide="archive"></i>
+                    </button>
+                    <button id="bulk-delete-btn" class="icon-btn danger-icon-btn" title="Delete Selected for Everyone">
+                        <i data-lucide="trash-2"></i>
+                    </button>
+                </div>
+            </header>
+
+            <!-- Search & Archived Banner -->
             <div class="search-bar-wrap">
                 <i data-lucide="search" class="search-icon"></i>
                 <input type="text" id="search-chats" placeholder="Search saved secret rooms..." autocomplete="off">
             </div>
 
+            <div id="archive-view-banner" class="archive-banner hidden">
+                <span><i data-lucide="archive" class="tiny-icon"></i> Viewing Archived Chats</span>
+                <button id="exit-archive-view-btn" class="mini-link-btn">Back to Active</button>
+            </div>
+
             <!-- Permanent Saved Rooms List -->
             <div id="chat-list-container" class="chat-list"></div>
 
-            <!-- Subtle Bottom Developer Signature -->
+            <!-- Bottom Developer Signature -->
             <div class="bottom-brand-bar">
                 <span>Design by D Hossain • Ghum Heen Shopno</span>
             </div>
 
-            <!-- Floating Action Button: Drop New Secret Code -->
+            <!-- Floating Action Button -->
             <button id="new-chat-fab" class="fab-btn" title="Drop a Secret Code">
                 <i data-lucide="key-round"></i>
                 <span>New Secret Code</span>
@@ -169,7 +197,7 @@
                     </div>
                 </div>
                 <div class="header-actions">
-                    <button id="room-info-btn" class="icon-btn" title="Conversation Options">
+                    <button id="room-info-btn" class="icon-btn" title="Room Options">
                         <i data-lucide="sliders-horizontal"></i>
                     </button>
                 </div>
@@ -196,7 +224,7 @@
                     <i data-lucide="image"></i>
                 </button>
                 <input type="text" id="message-input" placeholder="Write encrypted message..." autocomplete="off">
-                <button id="view-once-btn" class="icon-btn" title="View-Once Mode (Burn After Reading)">
+                <button id="view-once-btn" class="icon-btn" title="View-Once Mode">
                     <i data-lucide="flame"></i>
                 </button>
                 <button id="send-btn" class="send-btn" title="Send">
@@ -205,52 +233,95 @@
             </div>
         </section>
 
-        <!-- ================= 4. STRUCTURED SETTINGS & PROFILE HUB ================= -->
+        <!-- ================= 4. FACEBOOK-STYLE PROFESSIONAL SETTINGS ================= -->
         <section id="settings-hub-screen" class="hidden">
             <header class="app-header">
                 <div class="header-left">
                     <button id="settings-back-btn" class="icon-btn" title="Back">
                         <i data-lucide="arrow-left"></i>
                     </button>
-                    <h2 id="settings-hub-title">Settings</h2>
+                    <h2 id="settings-header-title">Settings & Privacy</h2>
                 </div>
             </header>
 
-            <!-- Settings Category Tabs -->
-            <div class="settings-tabs">
-                <button class="tab-pill active" data-tab="profile">
-                    <i data-lucide="user" class="tiny-icon"></i> Profile
-                </button>
-                <button class="tab-pill" data-tab="appearance">
-                    <i data-lucide="palette" class="tiny-icon"></i> Themes
-                </button>
-                <button class="tab-pill" data-tab="security">
-                    <i data-lucide="shield-check" class="tiny-icon"></i> Security
-                </button>
-                <button class="tab-pill" data-tab="developer">
-                    <i data-lucide="code-2" class="tiny-icon"></i> Developer
-                </button>
-            </div>
-
             <div class="profile-scroll">
 
-                <!-- TAB 1: PROFILE & PERMANENT ID -->
-                <div id="tab-profile" class="settings-tab-pane">
+                <!-- MAIN SETTINGS MENU LIST (Facebook Style) -->
+                <div id="settings-main-menu">
+                    <!-- Profile Summary Header Card -->
+                    <div class="fb-profile-card" data-subpage="sub-profile">
+                        <div class="fb-avatar" id="fb-menu-avatar">D</div>
+                        <div class="fb-profile-meta">
+                            <h3 id="fb-menu-name">User Name</h3>
+                            <p id="fb-menu-bio">Encrypted & Private</p>
+                            <span class="fb-id-pill" id="fb-menu-uid">PD-000000</span>
+                        </div>
+                        <i data-lucide="chevron-right" class="muted-chevron"></i>
+                    </div>
+
+                    <div class="fb-section-label">Account & Preferences</div>
+                    <div class="fb-menu-group">
+                        <button class="fb-menu-row" data-subpage="sub-profile">
+                            <div class="fb-row-icon blue-tint"><i data-lucide="user-cog"></i></div>
+                            <div class="fb-row-text">
+                                <strong>Personal Information & Permanent ID</strong>
+                                <span>Edit name, bio, copy or share your ID</span>
+                            </div>
+                            <i data-lucide="chevron-right" class="muted-chevron"></i>
+                        </button>
+
+                        <button class="fb-menu-row" data-subpage="sub-themes">
+                            <div class="fb-row-icon purple-tint"><i data-lucide="palette"></i></div>
+                            <div class="fb-row-text">
+                                <strong>Appearance & Solid Color Themes</strong>
+                                <span>Choose from 12 clean solid color themes</span>
+                            </div>
+                            <i data-lucide="chevron-right" class="muted-chevron"></i>
+                        </button>
+
+                        <button class="fb-menu-row" data-subpage="sub-security">
+                            <div class="fb-row-icon green-tint"><i data-lucide="shield-check"></i></div>
+                            <div class="fb-row-text">
+                                <strong>Security, App Lock & Account Zone</strong>
+                                <span>PIN lock, privacy shield & account deletion</span>
+                            </div>
+                            <i data-lucide="chevron-right" class="muted-chevron"></i>
+                        </button>
+                    </div>
+
+                    <div class="fb-section-label">Developer & Support</div>
+                    <div class="fb-menu-group">
+                        <button class="fb-menu-row" data-subpage="sub-developer">
+                            <div class="fb-row-icon amber-tint"><i data-lucide="code-2"></i></div>
+                            <div class="fb-row-text">
+                                <strong>About Developer — D Hossain</strong>
+                                <span>Ghum Heen Shopno • WhatsApp, Website & Contact</span>
+                            </div>
+                            <i data-lucide="chevron-right" class="muted-chevron"></i>
+                        </button>
+                    </div>
+
+                    <div class="dev-footer" style="margin-top: 16px;">
+                        <p class="dev-credit-title">Design by D Hossain • Ghum Heen Shopno</p>
+                    </div>
+                </div>
+
+                <!-- SUB-PAGE 1: PROFILE & PERMANENT ID -->
+                <div id="sub-profile" class="settings-subpage hidden">
                     <div class="panel-card">
                         <div class="large-avatar" id="profile-avatar-letter">U</div>
                         
-                        <!-- Dedicated Copy & Share Permanent ID Box -->
                         <div class="id-share-card">
                             <div class="id-info">
                                 <span class="id-label">YOUR PERMANENT ID</span>
                                 <strong id="display-uid">PD-000000</strong>
                             </div>
                             <div class="id-actions">
-                                <button id="copy-uid-btn" class="mini-action-btn" title="Copy ID">
+                                <button id="copy-uid-btn" class="mini-action-btn">
                                     <i data-lucide="copy"></i>
                                     <span>Copy</span>
                                 </button>
-                                <button id="share-uid-btn" class="mini-action-btn" title="Share ID">
+                                <button id="share-uid-btn" class="mini-action-btn">
                                     <i data-lucide="share-2"></i>
                                     <span>Share</span>
                                 </button>
@@ -272,49 +343,48 @@
                     </div>
                 </div>
 
-                <!-- TAB 2: SOLID COLOR THEMES (12 Solid Palettes) -->
-                <div id="tab-appearance" class="settings-tab-pane hidden">
+                <!-- SUB-PAGE 2: 12 SOLID COLOR THEMES -->
+                <div id="sub-themes" class="settings-subpage hidden">
                     <div class="panel-card">
                         <h3><i data-lucide="palette" class="inline-icon"></i> Solid Color Themes</h3>
-                        <p class="small-muted" style="margin-bottom: 14px;">Select a solid color theme for PinDrop. Default is Clean White & Deep Blue.</p>
+                        <p class="small-muted" style="margin-bottom: 14px;">Select a solid theme for PinDrop. Default is Clean White & Deep Blue.</p>
                         <div id="theme-swatch-grid" class="swatch-grid"></div>
                     </div>
                 </div>
 
-                <!-- TAB 3: SECURITY & ACCOUNT ZONE -->
-                <div id="tab-security" class="settings-tab-pane hidden">
+                <!-- SUB-PAGE 3: SECURITY & ACCOUNT DELETION -->
+                <div id="sub-security" class="settings-subpage hidden">
                     <div class="panel-card">
                         <h3><i data-lucide="lock" class="inline-icon"></i> App Protection</h3>
                         <div class="toggle-row">
                             <div>
-                                <strong>Require PIN on Launch</strong>
-                                <p class="small-muted">Lock PinDrop with your Security PIN</p>
+                                <strong>App PIN Lock on Launch</strong>
+                                <p class="small-muted">Require Security PIN when opening PinDrop</p>
                             </div>
                             <input type="checkbox" id="app-lock-toggle" class="switch-input">
                         </div>
                         <div class="toggle-row">
                             <div>
                                 <strong>Privacy Curtain Shield</strong>
-                                <p class="small-muted">Hide screen when switching apps</p>
+                                <p class="small-muted">Blur/hide screen when switching apps</p>
                             </div>
                             <input type="checkbox" id="privacy-shield-toggle" class="switch-input" checked>
                         </div>
                     </div>
 
                     <div class="panel-card">
-                        <h3><i data-lucide="shield-check" class="inline-icon"></i> Active Encryption</h3>
+                        <h3><i data-lucide="shield-check" class="inline-icon"></i> Security Architecture</h3>
                         <ul class="clean-list">
                             <li><i data-lucide="key-round" class="tiny-icon"></i> AES-256-GCM Client-Side Encryption</li>
-                            <li><i data-lucide="history" class="tiny-icon"></i> Full Message Edit Version History</li>
-                            <li><i data-lucide="trash-2" class="tiny-icon"></i> Instant Delete for Everyone</li>
+                            <li><i data-lucide="lock" class="tiny-icon"></i> Individual Chat Lock & Archive Vault</li>
+                            <li><i data-lucide="trash-2" class="tiny-icon"></i> Two-Way Delete for Everyone</li>
                             <li><i data-lucide="flame" class="tiny-icon"></i> View-Once Burn Messages</li>
                             <li><i data-lucide="clock" class="tiny-icon"></i> 30-Minute Auto-Delete Photos</li>
                         </ul>
                     </div>
 
-                    <!-- Two-Step Account Deletion with 5s Cooldown -->
                     <div class="panel-card danger-zone">
-                        <h3><i data-lucide="alert-triangle" class="inline-icon"></i> Danger Zone</h3>
+                        <h3><i data-lucide="alert-triangle" class="inline-icon"></i> Account Deletion</h3>
                         <p class="small-muted">Your profile and chat list remain saved permanently until you delete your account.</p>
                         
                         <button id="delete-step1-btn" class="danger-btn">
@@ -322,7 +392,6 @@
                             <span>Delete Account Permanently</span>
                         </button>
 
-                        <!-- Step 2 Confirmation Box (Appears after Step 1) -->
                         <div id="delete-confirm-box" class="confirm-delete-panel hidden">
                             <p class="warn-text">Final Confirmation: All local profile data and room keys will be erased permanently.</p>
                             <div class="confirm-btn-row">
@@ -333,34 +402,53 @@
                     </div>
                 </div>
 
-                <!-- TAB 4: PROFESSIONAL DEVELOPER CARD -->
-                <div id="tab-developer" class="settings-tab-pane hidden">
-                    <div class="panel-card dev-showcase">
-                        <div class="dev-icon-wrap">
-                            <img src="icon.png" onerror="this.onerror=null;this.src='icon.jpg';this.onerror=function(){this.style.display='none';this.nextElementSibling.style.display='flex';}" alt="Developer Icon">
+                <!-- SUB-PAGE 4: PROFESSIONAL DEVELOPER PROFILE -->
+                <div id="sub-developer" class="settings-subpage hidden">
+                    <div class="pro-dev-card">
+                        <div class="pro-dev-banner"></div>
+                        <div class="pro-dev-avatar">
+                            <img src="icon.png" onerror="this.onerror=null;this.src='icon.jpg';this.onerror=function(){this.style.display='none';this.nextElementSibling.style.display='flex';}" alt="D Hossain">
                             <div class="dev-icon-fallback"><i data-lucide="terminal"></i></div>
                         </div>
-                        <h3>D Hossain</h3>
-                        <p class="dev-brand-badge">Design by D Hossain • Ghum Heen Shopno</p>
-                        
-                        <div class="dev-contact-list">
-                            <a href="https://instagram.com/ghum.heen.shopno" target="_blank" class="dev-link-row">
+                        <h2 class="pro-dev-name">D Hossain</h2>
+                        <p class="pro-dev-role">Lead Developer & UI Designer</p>
+                        <span class="pro-dev-brand">Design by D Hossain • Ghum Heen Shopno</span>
+
+                        <a href="https://wa.me/916909998882?text=Hello%20D%20Hossain,%20I%20am%20contacting%20you%20regarding%20PinDrop." target="_blank" class="whatsapp-cta-btn">
+                            <i data-lucide="message-circle"></i>
+                            <span>Chat on WhatsApp (6909998882)</span>
+                        </a>
+
+                        <div class="pro-dev-grid">
+                            <a href="https://instagram.com/ghum.heen.shopno" target="_blank" class="pro-link-tile">
                                 <i data-lucide="instagram"></i>
-                                <span>@ghum.heen.shopno</span>
+                                <div>
+                                    <small>Instagram</small>
+                                    <strong>@ghum.heen.shopno</strong>
+                                </div>
                                 <i data-lucide="external-link" class="tiny-icon ml-auto"></i>
                             </a>
-                            <a href="https://ghum-heen-shopno.online/" target="_blank" class="dev-link-row">
+                            <a href="https://ghum-heen-shopno.online/" target="_blank" class="pro-link-tile">
                                 <i data-lucide="globe"></i>
-                                <span>ghum-heen-shopno.online</span>
+                                <div>
+                                    <small>Official Website</small>
+                                    <strong>ghum-heen-shopno.online</strong>
+                                </div>
                                 <i data-lucide="external-link" class="tiny-icon ml-auto"></i>
                             </a>
-                            <a href="mailto:dhossain@gmail.com" class="dev-link-row">
+                            <a href="mailto:dhossain@gmail.com" class="pro-link-tile">
                                 <i data-lucide="mail"></i>
-                                <span>dhossain@gmail.com</span>
+                                <div>
+                                    <small>Email Support</small>
+                                    <strong>dhossain@gmail.com</strong>
+                                </div>
                             </a>
-                            <a href="tel:6909998882" class="dev-link-row">
+                            <a href="tel:6909998882" class="pro-link-tile">
                                 <i data-lucide="phone"></i>
-                                <span>6909998882</span>
+                                <div>
+                                    <small>Direct Phone</small>
+                                    <strong>6909998882</strong>
+                                </div>
                             </a>
                         </div>
                     </div>
@@ -373,22 +461,26 @@
 
     <!-- ================= MODALS ================= -->
 
-    <!-- Drop / Add New Secret Code Modal (Single Input Field) -->
+    <!-- Drop / Connect Secret Code Modal (With Validation) -->
     <div id="new-room-modal" class="modal hidden">
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i data-lucide="key-round" class="inline-icon"></i> Drop a Secret Code</h3>
+                <h3><i data-lucide="key-round" class="inline-icon"></i> Secret Room Access</h3>
                 <button class="close-modal" data-target="new-room-modal"><i data-lucide="x"></i></button>
             </div>
             <div class="modal-body">
-                <p class="small-muted" style="margin-bottom: 12px;">Enter the shared secret code. PinDrop will automatically connect and fetch the room profile.</p>
+                <p class="small-muted" style="margin-bottom: 12px;">Enter an existing Secret Code to join, or create a brand-new encrypted room code.</p>
                 <div class="form-group">
-                    <label>Secret Shared Code</label>
+                    <label>Secret Shared Code (Min 4 characters)</label>
                     <input type="password" id="new-room-code" placeholder="Enter secret code" autocomplete="off">
                 </div>
-                <button id="confirm-add-room-btn" class="primary-btn">
-                    <i data-lucide="arrow-right-circle"></i>
-                    <span>Connect & Open Chat</span>
+                <button id="join-existing-room-btn" class="primary-btn">
+                    <i data-lucide="log-in"></i>
+                    <span>Join Existing Room</span>
+                </button>
+                <button id="create-new-room-btn" class="secondary-btn">
+                    <i data-lucide="plus-circle"></i>
+                    <span>Create New Secret Room</span>
                 </button>
             </div>
         </div>
@@ -398,7 +490,7 @@
     <div id="room-options-modal" class="modal hidden">
         <div class="modal-content">
             <div class="modal-header">
-                <h3><i data-lucide="sliders" class="inline-icon"></i> Room Settings</h3>
+                <h3><i data-lucide="sliders" class="inline-icon"></i> Conversation Settings</h3>
                 <button class="close-modal" data-target="room-options-modal"><i data-lucide="x"></i></button>
             </div>
             <div class="modal-body">
@@ -408,7 +500,15 @@
                 </div>
                 <button id="save-room-name-btn" class="primary-btn">
                     <i data-lucide="check"></i>
-                    <span>Update Room Name</span>
+                    <span>Save Room Name</span>
+                </button>
+                <button id="toggle-room-lock-btn" class="secondary-btn">
+                    <i data-lucide="lock"></i>
+                    <span id="room-lock-btn-text">Lock This Chat</span>
+                </button>
+                <button id="toggle-room-archive-btn" class="secondary-btn">
+                    <i data-lucide="archive"></i>
+                    <span id="room-archive-btn-text">Archive This Chat</span>
                 </button>
                 <button id="clear-history-btn" class="secondary-btn">
                     <i data-lucide="eraser"></i>
@@ -416,7 +516,7 @@
                 </button>
                 <button id="remove-chat-btn" class="danger-btn">
                     <i data-lucide="trash-2"></i>
-                    <span>Remove Chat from My List</span>
+                    <span>Delete Chat for Everyone</span>
                 </button>
             </div>
         </div>
@@ -447,42 +547,43 @@
         </div>
     </div>
 
-    <!-- Modern About & Developer Modal -->
+    <!-- Modern About Developer Modal -->
     <div id="dev-info-modal" class="modal hidden">
-        <div class="modal-content modern-about-modal">
+        <div class="modal-content">
             <div class="modal-header">
-                <h3><i data-lucide="sparkles" class="inline-icon"></i> About PinDrop</h3>
+                <h3><i data-lucide="sparkles" class="inline-icon"></i> About Developer</h3>
                 <button class="close-modal" data-target="dev-info-modal"><i data-lucide="x"></i></button>
             </div>
             <div class="modal-body">
-                <div class="about-hero">
-                    <div class="dev-icon-wrap">
-                        <img src="icon.png" onerror="this.onerror=null;this.src='icon.jpg';this.onerror=function(){this.style.display='none';this.nextElementSibling.style.display='flex';}" alt="Icon">
-                        <div class="dev-icon-fallback"><i data-lucide="shield-check"></i></div>
+                <div class="pro-dev-card" style="border:none;padding:0;">
+                    <div class="pro-dev-avatar" style="margin-top:0;">
+                        <img src="icon.png" onerror="this.onerror=null;this.src='icon.jpg';this.onerror=function(){this.style.display='none';this.nextElementSibling.style.display='flex';}" alt="D Hossain">
+                        <div class="dev-icon-fallback"><i data-lucide="terminal"></i></div>
                     </div>
-                    <h4>PinDrop Messenger</h4>
-                    <p class="small-muted">Drop a Code. Talk in Secret.</p>
-                    <span class="credit-pill">Design by D Hossain • Ghum Heen Shopno</span>
-                </div>
-                <div class="dev-contact-list">
-                    <a href="https://instagram.com/ghum.heen.shopno" target="_blank" class="dev-link-row">
-                        <i data-lucide="instagram"></i>
-                        <span>@ghum.heen.shopno</span>
-                        <i data-lucide="external-link" class="tiny-icon ml-auto"></i>
+                    <h2 class="pro-dev-name">D Hossain</h2>
+                    <span class="pro-dev-brand">Design by D Hossain • Ghum Heen Shopno</span>
+                    <a href="https://wa.me/916909998882?text=Hello%20D%20Hossain,%20I%20am%20contacting%20you%20regarding%20PinDrop." target="_blank" class="whatsapp-cta-btn">
+                        <i data-lucide="message-circle"></i>
+                        <span>Chat on WhatsApp</span>
                     </a>
-                    <a href="https://ghum-heen-shopno.online/" target="_blank" class="dev-link-row">
-                        <i data-lucide="globe"></i>
-                        <span>ghum-heen-shopno.online</span>
-                        <i data-lucide="external-link" class="tiny-icon ml-auto"></i>
-                    </a>
-                    <a href="mailto:dhossain@gmail.com" class="dev-link-row">
-                        <i data-lucide="mail"></i>
-                        <span>dhossain@gmail.com</span>
-                    </a>
-                    <a href="tel:6909998882" class="dev-link-row">
-                        <i data-lucide="phone"></i>
-                        <span>6909998882</span>
-                    </a>
+                    <div class="pro-dev-grid">
+                        <a href="https://instagram.com/ghum.heen.shopno" target="_blank" class="pro-link-tile">
+                            <i data-lucide="instagram"></i>
+                            <div><small>Instagram</small><strong>@ghum.heen.shopno</strong></div>
+                        </a>
+                        <a href="https://ghum-heen-shopno.online/" target="_blank" class="pro-link-tile">
+                            <i data-lucide="globe"></i>
+                            <div><small>Website</small><strong>ghum-heen-shopno.online</strong></div>
+                        </a>
+                        <a href="mailto:dhossain@gmail.com" class="pro-link-tile">
+                            <i data-lucide="mail"></i>
+                            <div><small>Email</small><strong>dhossain@gmail.com</strong></div>
+                        </a>
+                        <a href="tel:6909998882" class="pro-link-tile">
+                            <i data-lucide="phone"></i>
+                            <div><small>Phone</small><strong>6909998882</strong></div>
+                        </a>
+                    </div>
                 </div>
             </div>
         </div>
