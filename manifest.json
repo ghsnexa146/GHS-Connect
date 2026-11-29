@@ -1,0 +1,25 @@
+{
+  "name": "GHS Connect",
+  "short_name": "GHS Connect",
+  "description": "Private & Secure Identity Messaging by Ghum Heen Shopno",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b3b8a",
+  "theme_color": "#0b3b8a",
+  "icons": [
+    {
+      "src": "icon.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "logo.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

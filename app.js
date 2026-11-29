@@ -1,5 +1,5 @@
 // ==========================================
-// 1. FIREBASE CONFIGURATION
+// 1. FIREBASE CONFIGURATION & PWA REGISTRATION
 // ==========================================
 const firebaseConfig = {
     apiKey: "AIzaSyAy774Vrr5jozkdwOd14QAitv-Xo9ZzVSE",
@@ -13,6 +13,31 @@ const firebaseConfig = {
 
 firebase.initializeApp(firebaseConfig);
 const db = firebase.database();
+
+if ("serviceWorker" in navigator) {
+    window.addEventListener("load", () => {
+        navigator.serviceWorker.register("./service-worker.js").catch(() => {});
+    });
+}
+
+let deferredInstallPrompt = null;
+const installPwaBtn = document.getElementById("install-pwa-btn");
+
+window.addEventListener("beforeinstallprompt", (e) => {
+    e.preventDefault();
+    deferredInstallPrompt = e;
+    if (installPwaBtn) installPwaBtn.classList.remove("hidden");
+});
+
+if (installPwaBtn) {
+    installPwaBtn.addEventListener("click", async () => {
+        if (!deferredInstallPrompt) return;
+        deferredInstallPrompt.prompt();
+        await deferredInstallPrompt.userChoice;
+        deferredInstallPrompt = null;
+        installPwaBtn.classList.add("hidden");
+    });
+}
 
 // ==========================================
 // 2. 12 SOLID THEMES & DYNAMIC LETTER AVATARS
@@ -60,14 +85,14 @@ function applySolidTheme(themeId) {
     root.setProperty("--text-main", t.text);
     root.setProperty("--text-muted", t.muted);
     root.setProperty("--border-solid", t.border);
-    localStorage.setItem("pindrop_solid_theme", t.id);
+    localStorage.setItem("ghs_connect_theme", t.id);
     renderThemeSwatches();
 }
 
 function renderThemeSwatches() {
     const grid = document.getElementById("theme-swatch-grid");
     if (!grid) return;
-    const activeId = localStorage.getItem("pindrop_solid_theme") || "default-blue";
+    const activeId = localStorage.getItem("ghs_connect_theme") || "default-blue";
     grid.innerHTML = "";
     SOLID_THEMES.forEach(t => {
         const btn = document.createElement("button");
@@ -78,28 +103,38 @@ function renderThemeSwatches() {
     });
 }
 
-applySolidTheme(localStorage.getItem("pindrop_solid_theme") || "default-blue");
+applySolidTheme(localStorage.getItem("ghs_connect_theme") || "default-blue");
 
 // ==========================================
 // 3. GLOBAL STATE & STORAGE
 // ==========================================
-const USER_STORAGE_KEY = "pindrop_identity_user_v4";
-const SECURITY_PREFS_KEY = "pindrop_security_prefs_v4";
-const THIRTY_MINUTES_MS = 30 * 60 * 1000;
+const USER_STORAGE_KEY = "ghs_connect_user_v1";
+const SECURITY_PREFS_KEY = "ghs_connect_prefs_v1";
+const FIFTEEN_MINUTES_MS = 15 * 60 * 1000;
+const FIVE_SECONDS_MS = 5 * 1000;
 
 let currentUser = JSON.parse(localStorage.getItem(USER_STORAGE_KEY)) || null;
-let securityPrefs = JSON.parse(localStorage.getItem(SECURITY_PREFS_KEY)) || { appLock: false, privacyShield: true };
+let securityPrefs = JSON.parse(localStorage.getItem(SECURITY_PREFS_KEY)) || {
+    appLock: false,
+    privacyShield: true,
+    notifications: true
+};
 
 let connectionsMap = {};
 let activePartner = null;
 let activeRoomId = null;
 let activeChatToken = 0;
+let isOneTimeMode = false;
 
 let isSelectMode = false;
 let selectedUsernames = new Set();
 let isArchiveView = false;
 let pendingUnlockPartner = null;
 let activeSettingsSubpage = null;
+
+// Pending Action Contexts
+let pendingDeleteContext = null; // { type: 'msg'|'chat'|'clear'|'bulk', msgId, targetUsername }
+let editingMessageId = null;
 
 let connectionsRef = null;
 let chatListListeners = [];
@@ -109,14 +144,43 @@ let partnerTypingRef = null;
 let purgeInterval = null;
 let deleteTimerInterval = null;
 
+// Voice Recording State
+let mediaRecorder = null;
+let audioChunks = [];
+let recSeconds = 0;
+let recTimerInterval = null;
+
 function refreshIcons() {
     if (window.lucide) lucide.createIcons();
 }
 
 // ==========================================
-// 4. IMAGE COMPRESSION & HELPERS
+// 4. BROWSER PUSH NOTIFICATIONS ENGINE
 // ==========================================
-function compressImage(file, maxWidth = 800, quality = 0.7) {
+function requestNotificationPermission() {
+    if ("Notification" in window && Notification.permission === "default" && securityPrefs.notifications) {
+        Notification.requestPermission().catch(() => {});
+    }
+}
+
+function triggerPushNotification(senderName, bodyText) {
+    if (!securityPrefs.notifications) return;
+    if ("Notification" in window && Notification.permission === "granted") {
+        if (document.hidden || !activePartner) {
+            try {
+                new Notification(`GHS Connect • ${senderName}`, {
+                    body: bodyText,
+                    icon: "logo.png"
+                });
+            } catch (e) {}
+        }
+    }
+}
+
+// ==========================================
+// 5. IMAGE COMPRESSION & HELPERS
+// ==========================================
+function compressImage(file, maxWidth = 800, quality = 0.72) {
     return new Promise((resolve, reject) => {
         const reader = new FileReader();
         reader.onload = (event) => {
@@ -142,13 +206,25 @@ function compressImage(file, maxWidth = 800, quality = 0.7) {
     });
 }
 
+// Custom Hand-Drawn / Sketch-Style SVG Icons for Reactions
+function getDrawingReactionSvg(type) {
+    if (type === "love") {
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20.5c-4.5-3.2-8.5-6.7-8.5-11a4.7 4.7 0 0 1 8.5-2.8A4.7 4.7 0 0 1 20.5 9.5c0 4.3-4 7.8-8.5 11Z"/><path d="M7.5 8.5c.6-1 1.6-1.5 2.5-1.5"/></svg>`;
+    }
+    if (type === "like") {
+        return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M7 11v9H4a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1h3Zm0 0 4.2-6.8a1.7 1.7 0 0 1 3 1.1V10h4.6a2 2 0 0 1 1.9 2.5l-1.5 6A2 2 0 0 1 17.3 20H7"/></svg>`;
+    }
+    return `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="m8 9 3 1.5"/><path d="m16 9-3 1.5"/><path d="M8.5 16c1.2-1.4 5.8-1.4 7 0"/></svg>`;
+}
+
 // ==========================================
-// 5. SCREEN & HARDWARE BACK BUTTON NAVIGATION
+// 6. SCREEN & HARDWARE BACK BUTTON NAVIGATION
 // ==========================================
 const screens = {
     auth: document.getElementById("auth-screen"),
     home: document.getElementById("home-screen"),
     chat: document.getElementById("chat-screen"),
+    chatSettings: document.getElementById("chat-settings-screen"),
     settings: document.getElementById("settings-hub-screen")
 };
 
@@ -167,7 +243,7 @@ function showScreen(screenName, pushHistory = true) {
 window.addEventListener("popstate", () => {
     const ivModal = document.getElementById("image-viewer-modal");
     if (!ivModal.classList.contains("hidden")) {
-        ivModal.classList.add("hidden");
+        closeFullscreenViewer();
         history.pushState({ screen: currentScreenName }, "", "");
         return;
     }
@@ -176,6 +252,11 @@ window.addEventListener("popstate", () => {
     if (openModal) {
         openModal.classList.add("hidden");
         history.pushState({ screen: currentScreenName }, "", "");
+        return;
+    }
+
+    if (currentScreenName === "chatSettings") {
+        showScreen("chat", false);
         return;
     }
 
@@ -231,7 +312,7 @@ document.getElementById("auth-about-btn").addEventListener("click", () => {
 });
 
 // ==========================================
-// 6. USERNAME & PASSWORD AUTHENTICATION
+// 7. USERNAME & PASSWORD AUTHENTICATION
 // ==========================================
 let isRegisterMode = true;
 const authSwitchSpans = document.querySelectorAll(".auth-mode-switch span");
@@ -246,7 +327,6 @@ authSwitchSpans.forEach(span => {
     });
 });
 
-// Strictly allow only lowercase letters, numbers, and hyphens (no dots or underscores)
 function sanitizeUsernameInput(inputEl) {
     inputEl.addEventListener("input", () => {
         inputEl.value = inputEl.value.toLowerCase().replace(/[^a-z0-9-]/g, "");
@@ -307,7 +387,7 @@ document.getElementById("auth-submit-btn").addEventListener("click", async () =>
 });
 
 // ==========================================
-// 7. APP BOOT, PRESENCE & REAL-TIME CHAT LIST
+// 8. APP BOOT, PRESENCE & REAL-TIME CHAT LIST
 // ==========================================
 function initApp() {
     if (currentUser && currentUser.username) {
@@ -324,6 +404,7 @@ function initApp() {
 
 function bootAuthenticatedApp() {
     document.getElementById("home-user-handle").innerText = `@${currentUser.username}`;
+    requestNotificationPermission();
     setupPresenceSystem();
     subscribeToConnections();
     showScreen("home", false);
@@ -362,19 +443,23 @@ function subscribeToConnections() {
     connectionsRef.on("child_added", snap => {
         const partnerUsername = snap.key;
         const connData = snap.val();
+        if (!connData || !connData.roomId) return;
+
         connectionsMap[partnerUsername] = {
             username: partnerUsername,
             roomId: connData.roomId,
             locked: !!connData.locked,
             archived: !!connData.archived,
             unreadCount: connData.unreadCount || 0,
+            clearedAfter: connData.clearedAfter || 0,
             name: partnerUsername,
-            bio: "",
+            bio: "Encrypted & Private",
+            isOnline: false,
             lastPreview: "Tap to start chatting",
-            lastTimestamp: 0
+            lastTimestamp: 0,
+            lastMsgKey: ""
         };
 
-        // Live partner profile listener
         const pRef = db.ref(`users/${partnerUsername}`);
         chatListListeners.push(pRef);
         pRef.on("value", uSnap => {
@@ -382,27 +467,44 @@ function subscribeToConnections() {
             const u = uSnap.val();
             if (connectionsMap[partnerUsername]) {
                 connectionsMap[partnerUsername].name = u.name || partnerUsername;
-                connectionsMap[partnerUsername].bio = u.bio || "";
+                connectionsMap[partnerUsername].bio = u.bio || "Encrypted & Private";
+                connectionsMap[partnerUsername].isOnline = u.status && u.status.state === "online";
                 renderChatList(document.getElementById("search-chats").value);
             }
         });
 
-        // Live last message & unread badge listener
         const lastMsgRef = db.ref(`rooms/${connData.roomId}/lastMessage`);
         chatListListeners.push(lastMsgRef);
         lastMsgRef.on("value", mSnap => {
             const lm = mSnap.val();
-            if (!lm || !connectionsMap[partnerUsername]) return;
+            const connObj = connectionsMap[partnerUsername];
+            if (!connObj) return;
 
-            const isNewer = lm.timestamp > (connectionsMap[partnerUsername].lastTimestamp || 0);
-            connectionsMap[partnerUsername].lastPreview = lm.type === "image" ? "Photo attachment (30m)" : lm.text;
-            connectionsMap[partnerUsername].lastTimestamp = lm.timestamp || 0;
+            if (!lm || (connObj.clearedAfter && lm.timestamp <= connObj.clearedAfter)) {
+                connObj.lastPreview = "No messages";
+                connObj.lastTimestamp = 0;
+                renderChatList(document.getElementById("search-chats").value);
+                return;
+            }
 
-            // Increment unread counter if incoming message & user is NOT currently inside this chat
-            if (isNewer && lm.sender !== currentUser.username && (!activePartner || activePartner.username !== partnerUsername)) {
-                const updatedUnread = (connectionsMap[partnerUsername].unreadCount || 0) + 1;
-                connectionsMap[partnerUsername].unreadCount = updatedUnread;
+            const uniqueKey = `${lm.timestamp}_${lm.sender}`;
+            const isBrandNew = connObj.lastMsgKey && connObj.lastMsgKey !== uniqueKey;
+            connObj.lastMsgKey = uniqueKey;
+
+            if (lm.type === "image") {
+                connObj.lastPreview = "Photo attachment (15m)";
+            } else if (lm.type === "voice") {
+                connObj.lastPreview = "Voice message";
+            } else {
+                connObj.lastPreview = lm.text;
+            }
+            connObj.lastTimestamp = lm.timestamp || 0;
+
+            if (isBrandNew && lm.sender !== currentUser.username && (!activePartner || activePartner.username !== partnerUsername)) {
+                const updatedUnread = (connObj.unreadCount || 0) + 1;
+                connObj.unreadCount = updatedUnread;
                 db.ref(`users/${currentUser.username}/connections/${partnerUsername}`).update({ unreadCount: updatedUnread });
+                triggerPushNotification(connObj.name, connObj.lastPreview);
             }
 
             renderChatList(document.getElementById("search-chats").value);
@@ -418,6 +520,7 @@ function subscribeToConnections() {
             connectionsMap[partnerUsername].locked = !!val.locked;
             connectionsMap[partnerUsername].archived = !!val.archived;
             connectionsMap[partnerUsername].unreadCount = val.unreadCount || 0;
+            connectionsMap[partnerUsername].clearedAfter = val.clearedAfter || 0;
             renderChatList(document.getElementById("search-chats").value);
         }
     });
@@ -426,7 +529,6 @@ function subscribeToConnections() {
         const partnerUsername = snap.key;
         delete connectionsMap[partnerUsername];
         if (activePartner && activePartner.username === partnerUsername) {
-            alert("This conversation was deleted for everyone.");
             leaveChatRoom(true);
         }
         renderChatList(document.getElementById("search-chats").value);
@@ -468,7 +570,10 @@ function renderChatList(filterText = "") {
 
         item.innerHTML = `
             ${isSelectMode ? `<input type="checkbox" class="select-checkbox" ${isChecked ? "checked" : ""}>` : ""}
-            <div class="room-avatar" style="background-color:${avatarBg};">${conn.name.charAt(0).toUpperCase()}</div>
+            <div class="avatar-wrap">
+                <div class="room-avatar" style="background-color:${avatarBg};">${conn.name.charAt(0).toUpperCase()}</div>
+                ${conn.isOnline ? `<span class="online-dot-badge"></span>` : ""}
+            </div>
             <div class="chat-item-info">
                 <div class="chat-item-top">
                     <h3>
@@ -477,6 +582,7 @@ function renderChatList(filterText = "") {
                     </h3>
                     <span class="chat-time">${timeStr}</span>
                 </div>
+                <span class="chat-handle-tag">@${conn.username}</span>
                 <div class="chat-preview-row">
                     <p class="chat-preview">${conn.locked ? "Locked chat • Tap to unlock" : conn.lastPreview}</p>
                     ${conn.unreadCount > 0 ? `<span class="unread-badge">${conn.unreadCount}</span>` : ""}
@@ -509,7 +615,7 @@ document.getElementById("search-chats").addEventListener("input", (e) => {
 });
 
 // ==========================================
-// 8. ADD USER BY @USERNAME (TWO-WAY AUTO-LINK)
+// 9. ADD USER BY @USERNAME
 // ==========================================
 function openAddUserModal() {
     document.getElementById("search-username-input").value = "";
@@ -543,7 +649,6 @@ document.getElementById("find-user-btn").addEventListener("click", async () => {
     const targetData = userSnap.val();
     const roomId = [currentUser.username, targetUsername].sort().join("__");
 
-    // Automatically link both users so it appears on both devices
     await db.ref(`users/${currentUser.username}/connections/${targetUsername}`).update({
         roomId: roomId,
         archived: false
@@ -558,16 +663,18 @@ document.getElementById("find-user-btn").addEventListener("click", async () => {
     const connObj = connectionsMap[targetUsername] || {
         username: targetUsername,
         name: targetData.name || targetUsername,
+        bio: targetData.bio || "Encrypted & Private",
         roomId: roomId,
         locked: false,
         archived: false,
-        unreadCount: 0
+        unreadCount: 0,
+        clearedAfter: 0
     };
     openChatRoom(connObj, true);
 });
 
 // ==========================================
-// 9. DROPDOWN MENU, SELECTION, LOCK & ARCHIVE
+// 10. DROPDOWN, BULK SELECTION & DELETE CHOICE MODAL
 // ==========================================
 const homeDropdown = document.getElementById("home-dropdown");
 document.getElementById("home-menu-btn").addEventListener("click", (e) => {
@@ -653,22 +760,80 @@ document.getElementById("bulk-archive-btn").addEventListener("click", async () =
     exitSelectMode();
 });
 
-// Two-Way Delete for Everyone from Bulk Selection
-document.getElementById("bulk-delete-btn").addEventListener("click", async () => {
-    if (selectedUsernames.size === 0) return;
-    if (!confirm(`Delete ${selectedUsernames.size} selected conversation(s) permanently for BOTH users?`)) return;
+function openDeleteChoiceModal(contextObj, titleText, descText) {
+    pendingDeleteContext = contextObj;
+    document.getElementById("del-modal-title").innerText = titleText;
+    document.getElementById("del-modal-desc").innerText = descText;
+    document.getElementById("delete-choice-modal").classList.remove("hidden");
+    refreshIcons();
+}
 
-    for (const uname of selectedUsernames) {
-        const rId = connectionsMap[uname].roomId;
-        await db.ref(`rooms/${rId}`).remove();
-        await db.ref(`users/${currentUser.username}/connections/${uname}`).remove();
-        await db.ref(`users/${uname}/connections/${currentUser.username}`).remove();
+document.getElementById("bulk-delete-btn").addEventListener("click", () => {
+    if (selectedUsernames.size === 0) return;
+    openDeleteChoiceModal(
+        { type: "bulk" },
+        `Delete ${selectedUsernames.size} Chat(s)`,
+        "Do you want to delete selected chats only for yourself or permanently from the database for both users?"
+    );
+});
+
+document.getElementById("confirm-del-me-btn").addEventListener("click", async () => {
+    if (!pendingDeleteContext) return;
+    const ctx = pendingDeleteContext;
+    pendingDeleteContext = null;
+    document.getElementById("delete-choice-modal").classList.add("hidden");
+
+    if (ctx.type === "msg" && activeRoomId && ctx.msgId) {
+        await db.ref(`rooms/${activeRoomId}/messages/${ctx.msgId}/hiddenFor/${currentUser.username}`).set(true);
+    } else if (ctx.type === "clear" && activePartner) {
+        const now = Date.now();
+        await db.ref(`users/${currentUser.username}/connections/${activePartner.username}`).update({ clearedAfter: now });
+        activePartner.clearedAfter = now;
+        showScreen("chat", false);
+    } else if (ctx.type === "chat" && activePartner) {
+        const pUser = activePartner.username;
+        await db.ref(`users/${currentUser.username}/connections/${pUser}`).remove();
+        leaveChatRoom(true);
+    } else if (ctx.type === "bulk") {
+        for (const uname of selectedUsernames) {
+            await db.ref(`users/${currentUser.username}/connections/${uname}`).remove();
+        }
+        exitSelectMode();
     }
-    exitSelectMode();
+});
+
+document.getElementById("confirm-del-both-btn").addEventListener("click", async () => {
+    if (!pendingDeleteContext) return;
+    const ctx = pendingDeleteContext;
+    pendingDeleteContext = null;
+    document.getElementById("delete-choice-modal").classList.add("hidden");
+
+    if (ctx.type === "msg" && activeRoomId && ctx.msgId) {
+        await db.ref(`rooms/${activeRoomId}/messages/${ctx.msgId}`).remove();
+    } else if (ctx.type === "clear" && activeRoomId) {
+        await db.ref(`rooms/${activeRoomId}/messages`).remove();
+        await db.ref(`rooms/${activeRoomId}/lastMessage`).remove();
+        showScreen("chat", false);
+    } else if (ctx.type === "chat" && activePartner && activeRoomId) {
+        const pUser = activePartner.username;
+        const rId = activeRoomId;
+        await db.ref(`rooms/${rId}`).remove();
+        await db.ref(`users/${currentUser.username}/connections/${pUser}`).remove();
+        await db.ref(`users/${pUser}/connections/${currentUser.username}`).remove();
+        leaveChatRoom(true);
+    } else if (ctx.type === "bulk") {
+        for (const uname of selectedUsernames) {
+            const rId = connectionsMap[uname].roomId;
+            await db.ref(`rooms/${rId}`).remove();
+            await db.ref(`users/${currentUser.username}/connections/${uname}`).remove();
+            await db.ref(`users/${uname}/connections/${currentUser.username}`).remove();
+        }
+        exitSelectMode();
+    }
 });
 
 // ==========================================
-// 10. PASSWORD UNLOCK OVERLAY
+// 11. PASSWORD UNLOCK OVERLAY
 // ==========================================
 document.getElementById("unlock-app-btn").addEventListener("click", () => {
     const entered = document.getElementById("unlock-pin-input").value;
@@ -693,7 +858,7 @@ document.getElementById("cancel-chat-unlock-btn").addEventListener("click", () =
 });
 
 // ==========================================
-// 11. ACTIVE CHAT (ONLINE, TYPING, LAST SEEN, READ RECEIPTS, 3 REACTIONS)
+// 12. ACTIVE CHAT (ZERO DUPLICATION, EDIT, VOICE, ONE-TIME 5s, 15m PHOTO)
 // ==========================================
 const messagesContainer = document.getElementById("messages-container");
 const messageInput = document.getElementById("message-input");
@@ -704,6 +869,20 @@ function detachActiveChatListeners() {
     if (partnerTypingRef) { partnerTypingRef.off(); partnerTypingRef = null; }
     if (purgeInterval) { clearInterval(purgeInterval); purgeInterval = null; }
 }
+
+function setOneTimeModeState(enabled) {
+    isOneTimeMode = enabled;
+    const flameBtn = document.getElementById("one-time-toggle-btn");
+    const banner = document.getElementById("one-time-banner");
+    const csToggle = document.getElementById("cs-onetime-toggle");
+    flameBtn.classList.toggle("active-flame", enabled);
+    banner.classList.toggle("hidden", !enabled);
+    if (csToggle) csToggle.checked = enabled;
+}
+
+document.getElementById("one-time-toggle-btn").addEventListener("click", () => {
+    setOneTimeModeState(!isOneTimeMode);
+});
 
 function openChatRoom(partnerConn, bypassLock = false) {
     if (partnerConn.locked && !bypassLock) {
@@ -719,11 +898,11 @@ function openChatRoom(partnerConn, bypassLock = false) {
     activeChatToken += 1;
     const token = activeChatToken;
     messagesContainer.innerHTML = "";
+    setOneTimeModeState(false);
 
     activePartner = partnerConn;
     activeRoomId = partnerConn.roomId;
 
-    // Reset unread badge immediately
     if (connectionsMap[partnerConn.username]) {
         connectionsMap[partnerConn.username].unreadCount = 0;
     }
@@ -771,7 +950,7 @@ function openChatRoom(partnerConn, bypassLock = false) {
         updateHeaderStatusText();
     });
 
-    // Listen to Messages
+    // Single deduplicated message listener
     activeMsgRef = db.ref(`rooms/${activeRoomId}/messages`);
     activeMsgRef.on("value", snap => {
         if (token !== activeChatToken) return;
@@ -783,12 +962,20 @@ function openChatRoom(partnerConn, bypassLock = false) {
         }
 
         const now = Date.now();
+        const clearedAfter = activePartner ? (activePartner.clearedAfter || 0) : 0;
+        const renderedIds = new Set();
+
         Object.entries(data).forEach(([msgId, msg]) => {
+            if (renderedIds.has(msgId)) return;
+            renderedIds.add(msgId);
+
             if (msg.expiresAt && now >= msg.expiresAt) {
                 db.ref(`rooms/${activeRoomId}/messages/${msgId}`).remove();
                 return;
             }
-            // Mark incoming message as read immediately
+            if (msg.hiddenFor && msg.hiddenFor[currentUser.username]) return;
+            if (clearedAfter && msg.timestamp <= clearedAfter) return;
+
             if (msg.sender !== currentUser.username && !msg.read) {
                 db.ref(`rooms/${activeRoomId}/messages/${msgId}`).update({ read: true });
             }
@@ -799,9 +986,9 @@ function openChatRoom(partnerConn, bypassLock = false) {
         messagesContainer.scrollTop = messagesContainer.scrollHeight;
     });
 
-    // Auto-delete expired photos every 20s
+    // Fast 1-second sweep for 5-second One-Time messages & 15-minute photos
     purgeInterval = setInterval(() => {
-        if (token !== activeChatToken) return;
+        if (token !== activeChatToken || !activeRoomId) return;
         const now = Date.now();
         db.ref(`rooms/${activeRoomId}/messages`).once("value", snap => {
             const data = snap.val();
@@ -812,10 +999,11 @@ function openChatRoom(partnerConn, bypassLock = false) {
                 }
             });
         });
-    }, 20000);
+    }, 1000);
 }
 
 function leaveChatRoom(updateHistory = true) {
+    stopVoiceRecording(false);
     if (activeRoomId && currentUser) {
         db.ref(`rooms/${activeRoomId}/typing/${currentUser.username}`).set(false);
     }
@@ -833,7 +1021,7 @@ function leaveChatRoom(updateHistory = true) {
 
 document.getElementById("chat-back-btn").addEventListener("click", () => leaveChatRoom(true));
 
-// Typing Indicator Broadcast
+// Typing Indicator
 let typingTimer = null;
 messageInput.addEventListener("input", () => {
     if (!activeRoomId) return;
@@ -846,11 +1034,13 @@ messageInput.addEventListener("input", () => {
     }, 1800);
 });
 
-// Send Text Message
+// Send Text Message (Deduplicated)
+let isSendingNow = false;
 async function sendTextMessage() {
     const text = messageInput.value.trim();
-    if (!text || !activeRoomId) return;
+    if (!text || !activeRoomId || isSendingNow) return;
 
+    isSendingNow = true;
     const now = Date.now();
     const payload = {
         sender: currentUser.username,
@@ -859,11 +1049,19 @@ async function sendTextMessage() {
         timestamp: now,
         read: false
     };
+    if (isOneTimeMode) {
+        payload.expiresAt = now + FIVE_SECONDS_MS;
+        payload.oneTime = true;
+    }
 
     messageInput.value = "";
     db.ref(`rooms/${activeRoomId}/typing/${currentUser.username}`).set(false);
-    await db.ref(`rooms/${activeRoomId}/messages`).push(payload);
-    await db.ref(`rooms/${activeRoomId}/lastMessage`).set(payload);
+    try {
+        await db.ref(`rooms/${activeRoomId}/messages`).push(payload);
+        await db.ref(`rooms/${activeRoomId}/lastMessage`).set(payload);
+    } finally {
+        isSendingNow = false;
+    }
 }
 
 document.getElementById("send-btn").addEventListener("click", sendTextMessage);
@@ -871,7 +1069,7 @@ messageInput.addEventListener("keypress", (e) => {
     if (e.key === "Enter") sendTextMessage();
 });
 
-// Send Photo (30-Minute Auto-Delete)
+// Send Photo (15-Minute Auto-Delete, or 5s in One-Time Mode)
 document.getElementById("attach-btn").addEventListener("click", () => {
     document.getElementById("image-input").click();
 });
@@ -883,12 +1081,14 @@ document.getElementById("image-input").addEventListener("change", async (e) => {
     try {
         const compressed = await compressImage(file, 800, 0.72);
         const now = Date.now();
+        const expiryDuration = isOneTimeMode ? FIVE_SECONDS_MS : FIFTEEN_MINUTES_MS;
         const payload = {
             sender: currentUser.username,
             type: "image",
             imageData: compressed,
             timestamp: now,
-            expiresAt: now + THIRTY_MINUTES_MS,
+            expiresAt: now + expiryDuration,
+            oneTime: isOneTimeMode,
             read: false
         };
 
@@ -900,7 +1100,96 @@ document.getElementById("image-input").addEventListener("change", async (e) => {
     e.target.value = "";
 });
 
-// Render Message Bubble with Read Ticks, 3 Mutually Exclusive Emojis, & Delete Confirmation
+// ==========================================
+// 13. VOICE MESSAGE RECORDING & SENDING
+// ==========================================
+const voiceBar = document.getElementById("voice-recording-bar");
+const recTimerEl = document.getElementById("rec-timer");
+
+document.getElementById("voice-btn").addEventListener("click", async () => {
+    if (!activeRoomId) return;
+    try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        audioChunks = [];
+        mediaRecorder = new MediaRecorder(stream);
+
+        mediaRecorder.ondataavailable = (ev) => {
+            if (ev.data.size > 0) audioChunks.push(ev.data);
+        };
+
+        mediaRecorder.onstop = () => {
+            stream.getTracks().forEach(t => t.stop());
+        };
+
+        mediaRecorder.start();
+        recSeconds = 0;
+        recTimerEl.innerText = "Recording 00:00";
+        voiceBar.classList.remove("hidden");
+
+        recTimerInterval = setInterval(() => {
+            recSeconds += 1;
+            const mins = String(Math.floor(recSeconds / 60)).padStart(2, "0");
+            const secs = String(recSeconds % 60).padStart(2, "0");
+            recTimerEl.innerText = `Recording ${mins}:${secs}`;
+            if (recSeconds >= 60) {
+                sendRecordedVoice();
+            }
+        }, 1000);
+    } catch (err) {
+        alert("Microphone permission is required to send voice messages.");
+    }
+});
+
+function stopVoiceRecording(keepData = false) {
+    if (recTimerInterval) {
+        clearInterval(recTimerInterval);
+        recTimerInterval = null;
+    }
+    voiceBar.classList.add("hidden");
+    if (mediaRecorder && mediaRecorder.state !== "inactive") {
+        if (!keepData) mediaRecorder.ondataavailable = null;
+        mediaRecorder.stop();
+    }
+}
+
+document.getElementById("cancel-voice-btn").addEventListener("click", () => {
+    stopVoiceRecording(false);
+});
+
+async function sendRecordedVoice() {
+    if (!mediaRecorder || mediaRecorder.state === "inactive") return;
+
+    mediaRecorder.onstop = async () => {
+        const blob = new Blob(audioChunks, { type: "audio/webm" });
+        const reader = new FileReader();
+        reader.onloadend = async () => {
+            if (!activeRoomId) return;
+            const now = Date.now();
+            const payload = {
+                sender: currentUser.username,
+                type: "voice",
+                audioData: reader.result,
+                timestamp: now,
+                read: false
+            };
+            if (isOneTimeMode) {
+                payload.expiresAt = now + FIVE_SECONDS_MS;
+                payload.oneTime = true;
+            }
+            await db.ref(`rooms/${activeRoomId}/messages`).push(payload);
+            await db.ref(`rooms/${activeRoomId}/lastMessage`).set(payload);
+        };
+        reader.readAsDataURL(blob);
+    };
+
+    stopVoiceRecording(true);
+}
+
+document.getElementById("send-voice-btn").addEventListener("click", sendRecordedVoice);
+
+// ==========================================
+// 14. RENDER MESSAGE BUBBLE (EDIT, SKETCH REACTIONS, DELETE MODAL)
+// ==========================================
 function renderMessageBubble(msgId, msg) {
     const isMine = msg.sender === currentUser.username;
     const row = document.createElement("div");
@@ -916,41 +1205,72 @@ function renderMessageBubble(msgId, msg) {
         img.addEventListener("click", () => openFullscreenViewer(msg.imageData));
         bubble.appendChild(img);
 
-        const minsLeft = Math.max(1, Math.ceil((msg.expiresAt - Date.now()) / 60000));
+        const secsLeft = Math.max(1, Math.ceil((msg.expiresAt - Date.now()) / 1000));
+        const labelText = msg.oneTime || secsLeft <= 10
+            ? `One-time • Deletes in ${secsLeft}s`
+            : `Deletes in ${Math.max(1, Math.ceil(secsLeft / 60))}m`;
+
         const expTag = document.createElement("span");
         expTag.className = "expiry-tag";
-        expTag.innerHTML = `<i data-lucide="clock" class="tiny-icon"></i> Deletes in ${minsLeft}m`;
+        expTag.innerHTML = `<i data-lucide="clock" class="tiny-icon"></i> ${labelText}`;
         bubble.appendChild(expTag);
+    } else if (msg.type === "voice") {
+        const audio = document.createElement("audio");
+        audio.controls = true;
+        audio.src = msg.audioData;
+        audio.className = "msg-audio";
+        bubble.appendChild(audio);
+
+        if (msg.oneTime) {
+            const expTag = document.createElement("span");
+            expTag.className = "expiry-tag";
+            expTag.innerHTML = `<i data-lucide="flame" class="tiny-icon"></i> One-time voice (5s)`;
+            bubble.appendChild(expTag);
+        }
     } else {
-        const txt = document.createElement("div");
+        const txt = document.createElement("span");
         txt.innerText = msg.text;
         bubble.appendChild(txt);
+
+        if (msg.edited) {
+            const ed = document.createElement("span");
+            ed.className = "edited-tag";
+            ed.innerText = "(edited)";
+            bubble.appendChild(ed);
+        }
+
+        if (msg.oneTime) {
+            const expTag = document.createElement("div");
+            expTag.className = "expiry-tag";
+            expTag.innerHTML = `<i data-lucide="flame" class="tiny-icon"></i> One-time (5s)`;
+            bubble.appendChild(expTag);
+        }
     }
 
     row.appendChild(bubble);
 
-    // 3 Mutually Exclusive Emoji Reactions (❤️, 👍, 😡)
-    const allowedEmojis = ["❤️", "👍", "😡"];
+    // 3 Drawing-Style Mutually Exclusive Reactions (love, like, angry)
+    const reactionTypes = ["love", "like", "angry"];
     const reactionsObj = msg.reactions || {};
     const reactStrip = document.createElement("div");
     reactStrip.className = "reaction-strip";
 
-    allowedEmojis.forEach(emoji => {
-        const usersMap = reactionsObj[emoji] || {};
+    reactionTypes.forEach(rType => {
+        const usersMap = reactionsObj[rType] || {};
         const count = Object.keys(usersMap).length;
         const iReacted = !!usersMap[currentUser.username];
 
         const chip = document.createElement("button");
         chip.className = `react-chip ${iReacted ? "active-react" : ""}`;
-        chip.innerText = count > 0 ? `${emoji} ${count}` : emoji;
-        chip.style.opacity = count > 0 ? "1" : "0.6";
-        chip.addEventListener("click", () => toggleExclusiveReaction(msgId, emoji));
+        chip.innerHTML = `${getDrawingReactionSvg(rType)}${count > 0 ? `<span>${count}</span>` : ""}`;
+        chip.style.opacity = count > 0 ? "1" : "0.68";
+        chip.addEventListener("click", () => toggleExclusiveReaction(msgId, rType));
         reactStrip.appendChild(chip);
     });
 
     row.appendChild(reactStrip);
 
-    // Footer: Time + Read Receipt + Delete with Confirmation
+    // Footer: Time + Read Receipt + Edit + Delete Choice
     const footer = document.createElement("div");
     footer.className = "msg-footer";
     const timeStr = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
@@ -960,43 +1280,67 @@ function renderMessageBubble(msgId, msg) {
 
     footer.innerHTML = `<span>${timeStr}</span>${tickHtml}`;
 
-    if (isMine) {
-        const delBtn = document.createElement("button");
-        delBtn.className = "msg-del-btn";
-        delBtn.title = "Delete for Everyone";
-        delBtn.innerHTML = `<i data-lucide="trash-2" class="tiny-icon"></i>`;
-        delBtn.addEventListener("click", () => {
-            if (confirm("Delete this message permanently for everyone?")) {
-                db.ref(`rooms/${activeRoomId}/messages/${msgId}`).remove();
-            }
+    if (isMine && msg.type === "text") {
+        const editBtn = document.createElement("button");
+        editBtn.className = "msg-action-icon";
+        editBtn.title = "Edit Message";
+        editBtn.innerHTML = `<i data-lucide="pencil" class="tiny-icon"></i>`;
+        editBtn.addEventListener("click", () => {
+            editingMessageId = msgId;
+            document.getElementById("edit-msg-input").value = msg.text;
+            document.getElementById("edit-msg-modal").classList.remove("hidden");
+            refreshIcons();
         });
-        footer.appendChild(delBtn);
+        footer.appendChild(editBtn);
     }
+
+    const delBtn = document.createElement("button");
+    delBtn.className = "msg-action-icon";
+    delBtn.title = "Delete Message";
+    delBtn.innerHTML = `<i data-lucide="trash-2" class="tiny-icon"></i>`;
+    delBtn.addEventListener("click", () => {
+        openDeleteChoiceModal(
+            { type: "msg", msgId: msgId },
+            "Delete Message",
+            "Do you want to delete this message only for you or permanently from the database for both users?"
+        );
+    });
+    footer.appendChild(delBtn);
 
     row.appendChild(footer);
     messagesContainer.appendChild(row);
 }
 
-// One emoji at a time per user: selecting one removes the previous one
-function toggleExclusiveReaction(msgId, chosenEmoji) {
-    const allowedEmojis = ["❤️", "👍", "😡"];
+// Save Edited Message
+document.getElementById("save-edit-msg-btn").addEventListener("click", async () => {
+    const newText = document.getElementById("edit-msg-input").value.trim();
+    if (!newText || !editingMessageId || !activeRoomId) return;
+
+    await db.ref(`rooms/${activeRoomId}/messages/${editingMessageId}`).update({
+        text: newText,
+        edited: true
+    });
+    document.getElementById("edit-msg-modal").classList.add("hidden");
+    editingMessageId = null;
+});
+
+function toggleExclusiveReaction(msgId, chosenType) {
+    const types = ["love", "like", "angry"];
     const msgReactRef = db.ref(`rooms/${activeRoomId}/messages/${msgId}/reactions`);
 
     msgReactRef.once("value", snap => {
         const current = snap.val() || {};
-        const wasAlreadySelected = current[chosenEmoji] && current[chosenEmoji][currentUser.username];
+        const wasAlreadySelected = current[chosenType] && current[chosenType][currentUser.username];
 
-        // Remove user's previous reaction from all 3 emojis
-        allowedEmojis.forEach(em => {
-            if (current[em] && current[em][currentUser.username]) {
-                delete current[em][currentUser.username];
+        types.forEach(t => {
+            if (current[t] && current[t][currentUser.username]) {
+                delete current[t][currentUser.username];
             }
         });
 
-        // If it wasn't already selected, apply the newly chosen emoji
         if (!wasAlreadySelected) {
-            if (!current[chosenEmoji]) current[chosenEmoji] = {};
-            current[chosenEmoji][currentUser.username] = true;
+            if (!current[chosenType]) current[chosenType] = {};
+            current[chosenType][currentUser.username] = true;
         }
 
         msgReactRef.set(current);
@@ -1004,7 +1348,7 @@ function toggleExclusiveReaction(msgId, chosenEmoji) {
 }
 
 // ==========================================
-// 12. TRICKY FULLSCREEN IMAGE VIEWER & HIDDEN LONG-PRESS DOWNLOAD
+// 15. TRICKY FULLSCREEN IMAGE VIEWER & HIDDEN LONG-PRESS DOWNLOAD
 // ==========================================
 const ivModal = document.getElementById("image-viewer-modal");
 const fullImg = document.getElementById("fullscreen-img");
@@ -1025,12 +1369,11 @@ function closeFullscreenViewer() {
 
 document.getElementById("close-iv-btn").addEventListener("click", closeFullscreenViewer);
 
-// Hidden 1.5-second Long-Press on the fullscreen image triggers silent download
 function triggerSilentDownload() {
     if (!fullImg.src) return;
     const link = document.createElement("a");
     link.href = fullImg.src;
-    link.download = `PinDrop_${Date.now()}.jpg`;
+    link.download = `GHSConnect_${Date.now()}.jpg`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1052,53 +1395,66 @@ fullImg.addEventListener("mouseup", () => clearTimeout(longPressTimer));
 fullImg.addEventListener("mouseleave", () => clearTimeout(longPressTimer));
 
 // ==========================================
-// 13. CHAT OPTIONS MODAL (LOCK, ARCHIVE, TWO-WAY DELETE)
+// 16. FULL-PAGE CHAT SETTINGS SCREEN
 // ==========================================
 document.getElementById("room-options-btn").addEventListener("click", () => {
-    document.getElementById("room-lock-btn-text").innerText = activePartner.locked ? "Unlock This Chat" : "Lock This Chat";
-    document.getElementById("room-archive-btn-text").innerText = activePartner.archived ? "Unarchive Chat" : "Archive This Chat";
-    document.getElementById("room-options-modal").classList.remove("hidden");
-    refreshIcons();
+    if (!activePartner) return;
+    const csAvatar = document.getElementById("cs-partner-avatar");
+    csAvatar.innerText = activePartner.name.charAt(0).toUpperCase();
+    csAvatar.style.backgroundColor = getAvatarColor(activePartner.username);
+
+    document.getElementById("cs-partner-name").innerText = activePartner.name;
+    document.getElementById("cs-partner-username").innerText = `@${activePartner.username}`;
+    document.getElementById("cs-partner-bio").innerText = activePartner.bio || "Encrypted & Private";
+    document.getElementById("cs-onetime-toggle").checked = isOneTimeMode;
+
+    document.getElementById("cs-lock-title").innerText = activePartner.locked ? "Unlock This Chat" : "Lock This Chat";
+    document.getElementById("cs-archive-title").innerText = activePartner.archived ? "Unarchive Conversation" : "Archive Conversation";
+
+    showScreen("chatSettings", true);
 });
 
-document.getElementById("toggle-room-lock-btn").addEventListener("click", async () => {
+document.getElementById("chat-settings-back-btn").addEventListener("click", () => {
+    showScreen("chat", false);
+});
+
+document.getElementById("cs-onetime-toggle").addEventListener("change", (e) => {
+    setOneTimeModeState(e.target.checked);
+});
+
+document.getElementById("cs-lock-btn").addEventListener("click", async () => {
     const nextLocked = !activePartner.locked;
     activePartner.locked = nextLocked;
     await db.ref(`users/${currentUser.username}/connections/${activePartner.username}`).update({ locked: nextLocked });
-    document.getElementById("room-options-modal").classList.add("hidden");
+    document.getElementById("cs-lock-title").innerText = nextLocked ? "Unlock This Chat" : "Lock This Chat";
     alert(nextLocked ? "Chat locked with your password." : "Chat unlocked.");
 });
 
-document.getElementById("toggle-room-archive-btn").addEventListener("click", async () => {
+document.getElementById("cs-archive-btn").addEventListener("click", async () => {
     const nextArchived = !activePartner.archived;
     activePartner.archived = nextArchived;
     await db.ref(`users/${currentUser.username}/connections/${activePartner.username}`).update({ archived: nextArchived });
-    document.getElementById("room-options-modal").classList.add("hidden");
     leaveChatRoom(true);
 });
 
-document.getElementById("clear-history-btn").addEventListener("click", async () => {
-    if (confirm("Clear all messages in this chat for everyone?")) {
-        await db.ref(`rooms/${activeRoomId}/messages`).remove();
-        await db.ref(`rooms/${activeRoomId}/lastMessage`).remove();
-        document.getElementById("room-options-modal").classList.add("hidden");
-    }
+document.getElementById("cs-clear-btn").addEventListener("click", () => {
+    openDeleteChoiceModal(
+        { type: "clear" },
+        "Clear Messages",
+        "Clear all messages only for yourself or permanently from the database for both users?"
+    );
 });
 
-document.getElementById("remove-chat-btn").addEventListener("click", async () => {
-    if (confirm(`Delete this entire conversation with ${activePartner.name} permanently for BOTH users?`)) {
-        const pUser = activePartner.username;
-        const rId = activeRoomId;
-        document.getElementById("room-options-modal").classList.add("hidden");
-        await db.ref(`rooms/${rId}`).remove();
-        await db.ref(`users/${currentUser.username}/connections/${pUser}`).remove();
-        await db.ref(`users/${pUser}/connections/${currentUser.username}`).remove();
-        leaveChatRoom(true);
-    }
+document.getElementById("cs-delete-btn").addEventListener("click", () => {
+    openDeleteChoiceModal(
+        { type: "chat" },
+        `Delete Chat with ${activePartner.name}`,
+        "Delete this conversation only for yourself or permanently from the database for both users?"
+    );
 });
 
 // ==========================================
-// 14. FACEBOOK-STYLE SETTINGS & ACCOUNT DELETION
+// 17. SETTINGS HUB, PRIVACY POLICY & ACCOUNT DELETION
 // ==========================================
 function openSettingsHub() {
     document.getElementById("fb-menu-avatar").innerText = currentUser.name.charAt(0).toUpperCase();
@@ -1113,6 +1469,7 @@ function openSettingsHub() {
     document.getElementById("edit-profile-name").value = currentUser.name;
     document.getElementById("edit-profile-bio").value = currentUser.bio;
 
+    document.getElementById("notif-toggle").checked = securityPrefs.notifications !== false;
     document.getElementById("app-lock-toggle").checked = !!securityPrefs.appLock;
     document.getElementById("privacy-shield-toggle").checked = !!securityPrefs.privacyShield;
 
@@ -1131,7 +1488,8 @@ function openSettingsSubpage(subId) {
     const titles = {
         "sub-profile": "Personal Information",
         "sub-themes": "Appearance & Themes",
-        "sub-security": "Security & Account",
+        "sub-security": "Security & Notifications",
+        "sub-privacy-policy": "Privacy Policy",
         "sub-developer": "Developer Profile"
     };
     document.getElementById("settings-header-title").innerText = titles[subId] || "Settings";
@@ -1186,13 +1544,19 @@ document.getElementById("copy-username-btn").addEventListener("click", () => {
 });
 
 document.getElementById("share-username-btn").addEventListener("click", () => {
-    const msg = `Connect with me on PinDrop! Username: @${currentUser.username}`;
+    const msg = `Connect with me on GHS Connect! Username: @${currentUser.username}`;
     if (navigator.share) {
-        navigator.share({ title: "PinDrop Username", text: msg });
+        navigator.share({ title: "GHS Connect Profile", text: msg });
     } else {
         navigator.clipboard.writeText(msg);
         alert("Username copied for sharing.");
     }
+});
+
+document.getElementById("notif-toggle").addEventListener("change", (e) => {
+    securityPrefs.notifications = e.target.checked;
+    localStorage.setItem(SECURITY_PREFS_KEY, JSON.stringify(securityPrefs));
+    if (e.target.checked) requestNotificationPermission();
 });
 
 document.getElementById("app-lock-toggle").addEventListener("change", (e) => {
@@ -1268,5 +1632,5 @@ deleteStep2Btn.addEventListener("click", async () => {
     showScreen("auth", false);
 });
 
-// Start Application
+// Start GHS Connect
 initApp();
