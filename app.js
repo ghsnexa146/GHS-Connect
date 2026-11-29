@@ -1,5 +1,5 @@
 // ==========================================
-// 1. FIREBASE CONFIGURATION (PinDrop Live Config)
+// 1. FIREBASE CONFIGURATION
 // ==========================================
 const firebaseConfig = {
     apiKey: "AIzaSyAy774Vrr5jozkdwOd14QAitv-Xo9ZzVSE",
@@ -15,7 +15,7 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.database();
 
 // ==========================================
-// 2. SOLID COLOR THEMES & DYNAMIC LETTER AVATAR COLORS
+// 2. 12 SOLID THEMES & DYNAMIC LETTER AVATARS
 // ==========================================
 const SOLID_THEMES = [
     { id: "default-blue", name: "Default Blue", primary: "#0b3b8a", hover: "#082d6b", bgApp: "#f8fafc", bgSurf: "#ffffff", bgElev: "#f1f5f9", text: "#0f172a", muted: "#475569", border: "#cbd5e1" },
@@ -81,94 +81,40 @@ function renderThemeSwatches() {
 applySolidTheme(localStorage.getItem("pindrop_solid_theme") || "default-blue");
 
 // ==========================================
-// 3. PERSISTENT PROFILE, ROOMS & STATE
+// 3. GLOBAL STATE & STORAGE
 // ==========================================
-const PROFILE_STORAGE_KEY = "pindrop_permanent_profile_v3";
-const ROOMS_STORAGE_KEY = "pindrop_saved_rooms_v3";
-const SECURITY_PREFS_KEY = "pindrop_security_prefs_v3";
+const USER_STORAGE_KEY = "pindrop_identity_user_v4";
+const SECURITY_PREFS_KEY = "pindrop_security_prefs_v4";
 const THIRTY_MINUTES_MS = 30 * 60 * 1000;
 
-let userProfile = JSON.parse(localStorage.getItem(PROFILE_STORAGE_KEY)) || null;
-let savedRooms = JSON.parse(localStorage.getItem(ROOMS_STORAGE_KEY)) || [];
+let currentUser = JSON.parse(localStorage.getItem(USER_STORAGE_KEY)) || null;
 let securityPrefs = JSON.parse(localStorage.getItem(SECURITY_PREFS_KEY)) || { appLock: false, privacyShield: true };
 
-let activeRoom = null;
-let activeRoomToken = 0; // Prevents stale async renders on fast room switching
-let cryptoKey = null;
-let isViewOnceMode = false;
-let editingMessageId = null;
-let editingOldPayload = null;
-let messagesRef = null;
-let roomMembersRef = null;
+let connectionsMap = {};
+let activePartner = null;
+let activeRoomId = null;
+let activeChatToken = 0;
+
+let isSelectMode = false;
+let selectedUsernames = new Set();
+let isArchiveView = false;
+let pendingUnlockPartner = null;
+let activeSettingsSubpage = null;
+
+let connectionsRef = null;
+let chatListListeners = [];
+let activeMsgRef = null;
+let partnerStatusRef = null;
+let partnerTypingRef = null;
 let purgeInterval = null;
 let deleteTimerInterval = null;
-
-// Selection & Archive Mode State
-let isSelectMode = false;
-let selectedRoomHashes = new Set();
-let isArchiveView = false;
-let pendingUnlockRoom = null;
-let activeSettingsSubpage = null;
 
 function refreshIcons() {
     if (window.lucide) lucide.createIcons();
 }
 
 // ==========================================
-// 4. WEB CRYPTO API (AES-256-GCM END-TO-END ENCRYPTION)
-// ==========================================
-async function sha256(text) {
-    const encoder = new TextEncoder();
-    const hashBuffer = await crypto.subtle.digest("SHA-256", encoder.encode(text));
-    return Array.from(new Uint8Array(hashBuffer)).map(b => b.toString(16).padStart(2, "0")).join("");
-}
-
-async function deriveRoomKey(secretCode) {
-    const enc = new TextEncoder();
-    const keyMaterial = await crypto.subtle.importKey(
-        "raw",
-        enc.encode(secretCode),
-        { name: "PBKDF2" },
-        false,
-        ["deriveKey"]
-    );
-    return crypto.subtle.deriveKey(
-        {
-            name: "PBKDF2",
-            salt: enc.encode("PinDrop_Permanent_Vault_2026"),
-            iterations: 100000,
-            hash: "SHA-256"
-        },
-        keyMaterial,
-        { name: "AES-GCM", length: 256 },
-        false,
-        ["encrypt", "decrypt"]
-    );
-}
-
-async function encryptData(plainObj) {
-    const iv = crypto.getRandomValues(new Uint8Array(12));
-    const encoded = new TextEncoder().encode(JSON.stringify(plainObj));
-    const cipherBuffer = await crypto.subtle.encrypt({ name: "AES-GCM", iv }, cryptoKey, encoded);
-    return {
-        iv: btoa(String.fromCharCode(...iv)),
-        cipher: btoa(String.fromCharCode(...new Uint8Array(cipherBuffer)))
-    };
-}
-
-async function decryptData(encObj, keyToUse = cryptoKey) {
-    try {
-        const iv = Uint8Array.from(atob(encObj.iv), c => c.charCodeAt(0));
-        const cipher = Uint8Array.from(atob(encObj.cipher), c => c.charCodeAt(0));
-        const decryptedBuffer = await crypto.subtle.decrypt({ name: "AES-GCM", iv }, keyToUse, cipher);
-        return JSON.parse(new TextDecoder().decode(decryptedBuffer));
-    } catch (e) {
-        return null;
-    }
-}
-
-// ==========================================
-// 5. IMAGE COMPRESSION
+// 4. IMAGE COMPRESSION & HELPERS
 // ==========================================
 function compressImage(file, maxWidth = 800, quality = 0.7) {
     return new Promise((resolve, reject) => {
@@ -197,30 +143,35 @@ function compressImage(file, maxWidth = 800, quality = 0.7) {
 }
 
 // ==========================================
-// 6. HARDWARE BACK BUTTON & SCREEN NAVIGATION
+// 5. SCREEN & HARDWARE BACK BUTTON NAVIGATION
 // ==========================================
 const screens = {
-    onboarding: document.getElementById("onboarding-screen"),
+    auth: document.getElementById("auth-screen"),
     home: document.getElementById("home-screen"),
     chat: document.getElementById("chat-screen"),
     settings: document.getElementById("settings-hub-screen")
 };
 
-let currentScreenName = "onboarding";
+let currentScreenName = "auth";
 
 function showScreen(screenName, pushHistory = true) {
     Object.values(screens).forEach(s => s.classList.add("hidden"));
     screens[screenName].classList.remove("hidden");
     currentScreenName = screenName;
-    if (pushHistory && screenName !== "home" && screenName !== "onboarding") {
+    if (pushHistory && screenName !== "home" && screenName !== "auth") {
         history.pushState({ screen: screenName }, "", "");
     }
     refreshIcons();
 }
 
-// Intercept Mobile Hardware Back Button
 window.addEventListener("popstate", () => {
-    // 1. Close any open modal first
+    const ivModal = document.getElementById("image-viewer-modal");
+    if (!ivModal.classList.contains("hidden")) {
+        ivModal.classList.add("hidden");
+        history.pushState({ screen: currentScreenName }, "", "");
+        return;
+    }
+
     const openModal = document.querySelector(".modal:not(.hidden)");
     if (openModal) {
         openModal.classList.add("hidden");
@@ -228,26 +179,23 @@ window.addEventListener("popstate", () => {
         return;
     }
 
-    // 2. If in Settings sub-page, go back to main Settings menu
     if (currentScreenName === "settings" && activeSettingsSubpage) {
         closeSettingsSubpage();
         history.pushState({ screen: "settings" }, "", "");
         return;
     }
 
-    // 3. If in Chat or Settings main menu, return to Home screen
     if (currentScreenName === "chat") {
         leaveChatRoom(false);
         return;
     }
 
     if (currentScreenName === "settings") {
-        renderSavedChatList();
+        renderChatList();
         showScreen("home", false);
         return;
     }
 
-    // 4. If in Archive View or Select Mode on Home, reset to standard Home
     if (isSelectMode) {
         exitSelectMode();
         history.pushState({ screen: "home" }, "", "");
@@ -257,12 +205,11 @@ window.addEventListener("popstate", () => {
     if (isArchiveView) {
         isArchiveView = false;
         document.getElementById("archive-view-banner").classList.add("hidden");
-        renderSavedChatList();
+        renderChatList();
         history.pushState({ screen: "home" }, "", "");
     }
 });
 
-// Privacy Shield on App Switch
 document.addEventListener("visibilitychange", () => {
     const curtain = document.getElementById("privacy-curtain");
     if (securityPrefs.privacyShield && document.hidden) {
@@ -272,51 +219,374 @@ document.addEventListener("visibilitychange", () => {
     }
 });
 
-document.addEventListener("contextmenu", e => e.preventDefault());
-document.addEventListener("copy", e => e.preventDefault());
-
 document.querySelectorAll(".close-modal").forEach(btn => {
     btn.addEventListener("click", () => {
         document.getElementById(btn.dataset.target).classList.add("hidden");
     });
 });
 
-document.getElementById("onboard-about-btn").addEventListener("click", () => {
+document.getElementById("auth-about-btn").addEventListener("click", () => {
     document.getElementById("dev-info-modal").classList.remove("hidden");
     refreshIcons();
 });
 
 // ==========================================
-// 7. HOME DROPDOWN MENU, SELECTION & ARCHIVE
+// 6. USERNAME & PASSWORD AUTHENTICATION
+// ==========================================
+let isRegisterMode = true;
+const authSwitchSpans = document.querySelectorAll(".auth-mode-switch span");
+
+authSwitchSpans.forEach(span => {
+    span.addEventListener("click", () => {
+        authSwitchSpans.forEach(s => s.classList.remove("active"));
+        span.classList.add("active");
+        isRegisterMode = span.dataset.mode === "register";
+        document.getElementById("register-fields").classList.toggle("hidden", !isRegisterMode);
+        document.getElementById("auth-submit-btn").innerText = isRegisterMode ? "Create Account" : "Sign In";
+    });
+});
+
+// Strictly allow only lowercase letters, numbers, and hyphens (no dots or underscores)
+function sanitizeUsernameInput(inputEl) {
+    inputEl.addEventListener("input", () => {
+        inputEl.value = inputEl.value.toLowerCase().replace(/[^a-z0-9-]/g, "");
+    });
+}
+sanitizeUsernameInput(document.getElementById("auth-username"));
+sanitizeUsernameInput(document.getElementById("search-username-input"));
+
+document.getElementById("auth-submit-btn").addEventListener("click", async () => {
+    const name = document.getElementById("auth-name").value.trim();
+    const bio = document.getElementById("auth-bio").value.trim() || "Encrypted & Private";
+    const username = document.getElementById("auth-username").value.trim();
+    const password = document.getElementById("auth-password").value;
+
+    if (!username || username.length < 3) {
+        alert("Username must be at least 3 characters (letters, numbers, hyphens only).");
+        return;
+    }
+    if (!password || password.length < 4) {
+        alert("Password must be at least 4 characters.");
+        return;
+    }
+
+    const userRef = db.ref(`users/${username}`);
+    const snap = await userRef.once("value");
+
+    if (isRegisterMode) {
+        if (!name) {
+            alert("Display Name is required.");
+            return;
+        }
+        if (snap.exists()) {
+            alert(`@${username} is already taken. Choose another username or Sign In.`);
+            return;
+        }
+
+        const newUser = {
+            username,
+            name,
+            bio,
+            password,
+            createdAt: Date.now()
+        };
+
+        await userRef.set(newUser);
+        currentUser = newUser;
+        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(currentUser));
+        bootAuthenticatedApp();
+    } else {
+        if (!snap.exists() || snap.val().password !== password) {
+            alert("Invalid @username or password.");
+            return;
+        }
+        currentUser = snap.val();
+        localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(currentUser));
+        bootAuthenticatedApp();
+    }
+});
+
+// ==========================================
+// 7. APP BOOT, PRESENCE & REAL-TIME CHAT LIST
+// ==========================================
+function initApp() {
+    if (currentUser && currentUser.username) {
+        bootAuthenticatedApp();
+        if (securityPrefs.appLock) {
+            document.getElementById("lock-subtitle").innerText = `Enter password for @${currentUser.username}`;
+            document.getElementById("lock-overlay").classList.remove("hidden");
+        }
+    } else {
+        showScreen("auth", false);
+    }
+    refreshIcons();
+}
+
+function bootAuthenticatedApp() {
+    document.getElementById("home-user-handle").innerText = `@${currentUser.username}`;
+    setupPresenceSystem();
+    subscribeToConnections();
+    showScreen("home", false);
+    history.replaceState({ screen: "home" }, "", "");
+}
+
+function setupPresenceSystem() {
+    const connectedRef = db.ref(".info/connected");
+    const myStatusRef = db.ref(`users/${currentUser.username}/status`);
+
+    connectedRef.on("value", snap => {
+        if (snap.val() === true) {
+            myStatusRef.onDisconnect().set({
+                state: "offline",
+                lastSeen: firebase.database.ServerValue.TIMESTAMP
+            });
+            myStatusRef.set({ state: "online" });
+        }
+    });
+}
+
+function clearChatListListeners() {
+    if (connectionsRef) {
+        connectionsRef.off();
+        connectionsRef = null;
+    }
+    chatListListeners.forEach(ref => ref.off());
+    chatListListeners = [];
+    connectionsMap = {};
+}
+
+function subscribeToConnections() {
+    clearChatListListeners();
+    connectionsRef = db.ref(`users/${currentUser.username}/connections`);
+
+    connectionsRef.on("child_added", snap => {
+        const partnerUsername = snap.key;
+        const connData = snap.val();
+        connectionsMap[partnerUsername] = {
+            username: partnerUsername,
+            roomId: connData.roomId,
+            locked: !!connData.locked,
+            archived: !!connData.archived,
+            unreadCount: connData.unreadCount || 0,
+            name: partnerUsername,
+            bio: "",
+            lastPreview: "Tap to start chatting",
+            lastTimestamp: 0
+        };
+
+        // Live partner profile listener
+        const pRef = db.ref(`users/${partnerUsername}`);
+        chatListListeners.push(pRef);
+        pRef.on("value", uSnap => {
+            if (!uSnap.exists()) return;
+            const u = uSnap.val();
+            if (connectionsMap[partnerUsername]) {
+                connectionsMap[partnerUsername].name = u.name || partnerUsername;
+                connectionsMap[partnerUsername].bio = u.bio || "";
+                renderChatList(document.getElementById("search-chats").value);
+            }
+        });
+
+        // Live last message & unread badge listener
+        const lastMsgRef = db.ref(`rooms/${connData.roomId}/lastMessage`);
+        chatListListeners.push(lastMsgRef);
+        lastMsgRef.on("value", mSnap => {
+            const lm = mSnap.val();
+            if (!lm || !connectionsMap[partnerUsername]) return;
+
+            const isNewer = lm.timestamp > (connectionsMap[partnerUsername].lastTimestamp || 0);
+            connectionsMap[partnerUsername].lastPreview = lm.type === "image" ? "Photo attachment (30m)" : lm.text;
+            connectionsMap[partnerUsername].lastTimestamp = lm.timestamp || 0;
+
+            // Increment unread counter if incoming message & user is NOT currently inside this chat
+            if (isNewer && lm.sender !== currentUser.username && (!activePartner || activePartner.username !== partnerUsername)) {
+                const updatedUnread = (connectionsMap[partnerUsername].unreadCount || 0) + 1;
+                connectionsMap[partnerUsername].unreadCount = updatedUnread;
+                db.ref(`users/${currentUser.username}/connections/${partnerUsername}`).update({ unreadCount: updatedUnread });
+            }
+
+            renderChatList(document.getElementById("search-chats").value);
+        });
+
+        renderChatList(document.getElementById("search-chats").value);
+    });
+
+    connectionsRef.on("child_changed", snap => {
+        const partnerUsername = snap.key;
+        const val = snap.val();
+        if (connectionsMap[partnerUsername] && val) {
+            connectionsMap[partnerUsername].locked = !!val.locked;
+            connectionsMap[partnerUsername].archived = !!val.archived;
+            connectionsMap[partnerUsername].unreadCount = val.unreadCount || 0;
+            renderChatList(document.getElementById("search-chats").value);
+        }
+    });
+
+    connectionsRef.on("child_removed", snap => {
+        const partnerUsername = snap.key;
+        delete connectionsMap[partnerUsername];
+        if (activePartner && activePartner.username === partnerUsername) {
+            alert("This conversation was deleted for everyone.");
+            leaveChatRoom(true);
+        }
+        renderChatList(document.getElementById("search-chats").value);
+    });
+}
+
+function renderChatList(filterText = "") {
+    const container = document.getElementById("chat-list-container");
+    container.innerHTML = "";
+
+    const list = Object.values(connectionsMap).filter(c =>
+        !!c.archived === isArchiveView &&
+        (c.name.toLowerCase().includes(filterText.toLowerCase()) ||
+         c.username.toLowerCase().includes(filterText.toLowerCase()))
+    );
+
+    if (list.length === 0) {
+        container.innerHTML = `
+            <div class="empty-state">
+                <i data-lucide="${isArchiveView ? "archive" : "users"}"></i>
+                <h3>${isArchiveView ? "No Archived Chats" : "No Conversations Yet"}</h3>
+                <p>${isArchiveView ? "Archived user chats will appear here." : 'Tap "Add User" below and enter a @username to connect.'}</p>
+            </div>
+        `;
+        refreshIcons();
+        return;
+    }
+
+    list.sort((a, b) => (b.lastTimestamp || 0) - (a.lastTimestamp || 0));
+
+    list.forEach(conn => {
+        const isChecked = selectedUsernames.has(conn.username);
+        const item = document.createElement("div");
+        item.className = `chat-item ${isChecked ? "selected-row" : ""}`;
+        const avatarBg = getAvatarColor(conn.username);
+        const timeStr = conn.lastTimestamp
+            ? new Date(conn.lastTimestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+            : "";
+
+        item.innerHTML = `
+            ${isSelectMode ? `<input type="checkbox" class="select-checkbox" ${isChecked ? "checked" : ""}>` : ""}
+            <div class="room-avatar" style="background-color:${avatarBg};">${conn.name.charAt(0).toUpperCase()}</div>
+            <div class="chat-item-info">
+                <div class="chat-item-top">
+                    <h3>
+                        ${conn.name}
+                        ${conn.locked ? `<i data-lucide="lock" class="tiny-icon"></i>` : ""}
+                    </h3>
+                    <span class="chat-time">${timeStr}</span>
+                </div>
+                <div class="chat-preview-row">
+                    <p class="chat-preview">${conn.locked ? "Locked chat • Tap to unlock" : conn.lastPreview}</p>
+                    ${conn.unreadCount > 0 ? `<span class="unread-badge">${conn.unreadCount}</span>` : ""}
+                </div>
+            </div>
+        `;
+
+        item.addEventListener("click", () => {
+            if (isSelectMode) {
+                if (selectedUsernames.has(conn.username)) {
+                    selectedUsernames.delete(conn.username);
+                } else {
+                    selectedUsernames.add(conn.username);
+                }
+                updateSelectionCount();
+                renderChatList(filterText);
+            } else {
+                openChatRoom(conn, false);
+            }
+        });
+
+        container.appendChild(item);
+    });
+
+    refreshIcons();
+}
+
+document.getElementById("search-chats").addEventListener("input", (e) => {
+    renderChatList(e.target.value);
+});
+
+// ==========================================
+// 8. ADD USER BY @USERNAME (TWO-WAY AUTO-LINK)
+// ==========================================
+function openAddUserModal() {
+    document.getElementById("search-username-input").value = "";
+    document.getElementById("add-user-modal").classList.remove("hidden");
+    refreshIcons();
+}
+
+document.getElementById("open-add-user-btn").addEventListener("click", openAddUserModal);
+document.getElementById("dropdown-add-user-btn").addEventListener("click", () => {
+    homeDropdown.classList.add("hidden");
+    openAddUserModal();
+});
+
+document.getElementById("find-user-btn").addEventListener("click", async () => {
+    const targetUsername = document.getElementById("search-username-input").value.trim().toLowerCase();
+    if (!targetUsername) {
+        alert("Please enter a username.");
+        return;
+    }
+    if (targetUsername === currentUser.username) {
+        alert("You cannot add your own username.");
+        return;
+    }
+
+    const userSnap = await db.ref(`users/${targetUsername}`).once("value");
+    if (!userSnap.exists()) {
+        alert(`User @${targetUsername} does not exist.`);
+        return;
+    }
+
+    const targetData = userSnap.val();
+    const roomId = [currentUser.username, targetUsername].sort().join("__");
+
+    // Automatically link both users so it appears on both devices
+    await db.ref(`users/${currentUser.username}/connections/${targetUsername}`).update({
+        roomId: roomId,
+        archived: false
+    });
+    await db.ref(`users/${targetUsername}/connections/${currentUser.username}`).update({
+        roomId: roomId,
+        archived: false
+    });
+
+    document.getElementById("add-user-modal").classList.add("hidden");
+
+    const connObj = connectionsMap[targetUsername] || {
+        username: targetUsername,
+        name: targetData.name || targetUsername,
+        roomId: roomId,
+        locked: false,
+        archived: false,
+        unreadCount: 0
+    };
+    openChatRoom(connObj, true);
+});
+
+// ==========================================
+// 9. DROPDOWN MENU, SELECTION, LOCK & ARCHIVE
 // ==========================================
 const homeDropdown = document.getElementById("home-dropdown");
 document.getElementById("home-menu-btn").addEventListener("click", (e) => {
     e.stopPropagation();
     homeDropdown.classList.toggle("hidden");
 });
-
-document.addEventListener("click", () => {
-    homeDropdown.classList.add("hidden");
-});
-
-document.getElementById("dropdown-new-code-btn").addEventListener("click", () => {
-    homeDropdown.classList.add("hidden");
-    document.getElementById("new-room-code").value = "";
-    document.getElementById("new-room-modal").classList.remove("hidden");
-    refreshIcons();
-});
+document.addEventListener("click", () => homeDropdown.classList.add("hidden"));
 
 document.getElementById("dropdown-archived-btn").addEventListener("click", () => {
     homeDropdown.classList.add("hidden");
     isArchiveView = true;
     document.getElementById("archive-view-banner").classList.remove("hidden");
-    renderSavedChatList();
+    renderChatList();
 });
 
 document.getElementById("exit-archive-view-btn").addEventListener("click", () => {
     isArchiveView = false;
     document.getElementById("archive-view-banner").classList.add("hidden");
-    renderSavedChatList();
+    renderChatList();
 });
 
 document.getElementById("dropdown-settings-btn").addEventListener("click", () => {
@@ -330,117 +600,518 @@ document.getElementById("dropdown-about-btn").addEventListener("click", () => {
     refreshIcons();
 });
 
-// Selection Mode Controls
 function enterSelectMode() {
     isSelectMode = true;
-    selectedRoomHashes.clear();
+    selectedUsernames.clear();
     document.getElementById("home-normal-header").classList.add("hidden");
     document.getElementById("home-select-header").classList.remove("hidden");
     updateSelectionCount();
-    renderSavedChatList();
+    renderChatList();
 }
 
 function exitSelectMode() {
     isSelectMode = false;
-    selectedRoomHashes.clear();
+    selectedUsernames.clear();
     document.getElementById("home-select-header").classList.add("hidden");
     document.getElementById("home-normal-header").classList.remove("hidden");
-    renderSavedChatList();
+    renderChatList();
 }
 
 function updateSelectionCount() {
-    document.getElementById("selected-count-label").innerText = `${selectedRoomHashes.size} Selected`;
+    document.getElementById("selected-count-label").innerText = `${selectedUsernames.size} Selected`;
 }
 
 document.getElementById("toggle-select-mode-btn").addEventListener("click", enterSelectMode);
 document.getElementById("exit-select-mode-btn").addEventListener("click", exitSelectMode);
 
 document.getElementById("select-all-btn").addEventListener("click", () => {
-    const visibleRooms = savedRooms.filter(r => !!r.archived === isArchiveView);
-    if (selectedRoomHashes.size === visibleRooms.length) {
-        selectedRoomHashes.clear();
+    const visible = Object.values(connectionsMap).filter(c => !!c.archived === isArchiveView);
+    if (selectedUsernames.size === visible.length) {
+        selectedUsernames.clear();
     } else {
-        visibleRooms.forEach(r => selectedRoomHashes.add(r.roomHash));
+        visible.forEach(c => selectedUsernames.add(c.username));
     }
     updateSelectionCount();
-    renderSavedChatList();
+    renderChatList();
 });
 
-document.getElementById("bulk-lock-btn").addEventListener("click", () => {
-    if (selectedRoomHashes.size === 0) return;
-    savedRooms.forEach(r => {
-        if (selectedRoomHashes.has(r.roomHash)) {
-            r.locked = !r.locked;
-        }
-    });
-    saveRoomsToLocal();
-    exitSelectMode();
-});
-
-document.getElementById("bulk-archive-btn").addEventListener("click", () => {
-    if (selectedRoomHashes.size === 0) return;
-    savedRooms.forEach(r => {
-        if (selectedRoomHashes.has(r.roomHash)) {
-            r.archived = !r.archived;
-        }
-    });
-    saveRoomsToLocal();
-    exitSelectMode();
-});
-
-document.getElementById("bulk-delete-btn").addEventListener("click", async () => {
-    if (selectedRoomHashes.size === 0) return;
-    const ok = confirm(`Delete ${selectedRoomHashes.size} selected chat(s) permanently for everyone?`);
-    if (!ok) return;
-
-    for (const hash of selectedRoomHashes) {
-        await db.ref(`rooms/${hash}`).remove();
+document.getElementById("bulk-lock-btn").addEventListener("click", async () => {
+    if (selectedUsernames.size === 0) return;
+    for (const uname of selectedUsernames) {
+        const nextState = !connectionsMap[uname].locked;
+        await db.ref(`users/${currentUser.username}/connections/${uname}`).update({ locked: nextState });
     }
-    savedRooms = savedRooms.filter(r => !selectedRoomHashes.has(r.roomHash));
-    saveRoomsToLocal();
+    exitSelectMode();
+});
+
+document.getElementById("bulk-archive-btn").addEventListener("click", async () => {
+    if (selectedUsernames.size === 0) return;
+    for (const uname of selectedUsernames) {
+        const nextState = !connectionsMap[uname].archived;
+        await db.ref(`users/${currentUser.username}/connections/${uname}`).update({ archived: nextState });
+    }
+    exitSelectMode();
+});
+
+// Two-Way Delete for Everyone from Bulk Selection
+document.getElementById("bulk-delete-btn").addEventListener("click", async () => {
+    if (selectedUsernames.size === 0) return;
+    if (!confirm(`Delete ${selectedUsernames.size} selected conversation(s) permanently for BOTH users?`)) return;
+
+    for (const uname of selectedUsernames) {
+        const rId = connectionsMap[uname].roomId;
+        await db.ref(`rooms/${rId}`).remove();
+        await db.ref(`users/${currentUser.username}/connections/${uname}`).remove();
+        await db.ref(`users/${uname}/connections/${currentUser.username}`).remove();
+    }
     exitSelectMode();
 });
 
 // ==========================================
-// 8. PIN UNLOCK HANDLER (App Launch & Locked Chats)
+// 10. PASSWORD UNLOCK OVERLAY
 // ==========================================
-document.getElementById("unlock-app-btn").addEventListener("click", async () => {
-    const enteredPin = document.getElementById("unlock-pin-input").value.trim();
-    const enteredHash = await sha256(enteredPin);
-    if (enteredHash === userProfile.pinHash) {
+document.getElementById("unlock-app-btn").addEventListener("click", () => {
+    const entered = document.getElementById("unlock-pin-input").value;
+    if (entered === currentUser.password) {
         document.getElementById("lock-overlay").classList.add("hidden");
         document.getElementById("cancel-chat-unlock-btn").classList.add("hidden");
-        if (pendingUnlockRoom) {
-            const roomToOpen = pendingUnlockRoom;
-            pendingUnlockRoom = null;
-            openChatRoom(roomToOpen, true);
+        document.getElementById("unlock-pin-input").value = "";
+        if (pendingUnlockPartner) {
+            const target = pendingUnlockPartner;
+            pendingUnlockPartner = null;
+            openChatRoom(target, true);
         }
     } else {
-        alert("Incorrect Security PIN.");
+        alert("Incorrect Password.");
     }
 });
 
 document.getElementById("cancel-chat-unlock-btn").addEventListener("click", () => {
-    pendingUnlockRoom = null;
+    pendingUnlockPartner = null;
     document.getElementById("lock-overlay").classList.add("hidden");
     document.getElementById("cancel-chat-unlock-btn").classList.add("hidden");
 });
 
 // ==========================================
-// 9. FACEBOOK-STYLE SETTINGS NAVIGATION
+// 11. ACTIVE CHAT (ONLINE, TYPING, LAST SEEN, READ RECEIPTS, 3 REACTIONS)
+// ==========================================
+const messagesContainer = document.getElementById("messages-container");
+const messageInput = document.getElementById("message-input");
+
+function detachActiveChatListeners() {
+    if (activeMsgRef) { activeMsgRef.off(); activeMsgRef = null; }
+    if (partnerStatusRef) { partnerStatusRef.off(); partnerStatusRef = null; }
+    if (partnerTypingRef) { partnerTypingRef.off(); partnerTypingRef = null; }
+    if (purgeInterval) { clearInterval(purgeInterval); purgeInterval = null; }
+}
+
+function openChatRoom(partnerConn, bypassLock = false) {
+    if (partnerConn.locked && !bypassLock) {
+        pendingUnlockPartner = partnerConn;
+        document.getElementById("unlock-pin-input").value = "";
+        document.getElementById("lock-subtitle").innerText = `Enter password to unlock ${partnerConn.name}`;
+        document.getElementById("cancel-chat-unlock-btn").classList.remove("hidden");
+        document.getElementById("lock-overlay").classList.remove("hidden");
+        return;
+    }
+
+    detachActiveChatListeners();
+    activeChatToken += 1;
+    const token = activeChatToken;
+    messagesContainer.innerHTML = "";
+
+    activePartner = partnerConn;
+    activeRoomId = partnerConn.roomId;
+
+    // Reset unread badge immediately
+    if (connectionsMap[partnerConn.username]) {
+        connectionsMap[partnerConn.username].unreadCount = 0;
+    }
+    db.ref(`users/${currentUser.username}/connections/${partnerConn.username}`).update({ unreadCount: 0 });
+
+    const avatarEl = document.getElementById("chat-partner-avatar");
+    avatarEl.innerText = partnerConn.name.charAt(0).toUpperCase();
+    avatarEl.style.backgroundColor = getAvatarColor(partnerConn.username);
+    document.getElementById("chat-partner-name").innerText = partnerConn.name;
+
+    showScreen("chat", true);
+
+    const statusEl = document.getElementById("chat-partner-status");
+    let latestPartnerPresence = { state: "offline", lastSeen: null };
+    let isPartnerTyping = false;
+
+    function updateHeaderStatusText() {
+        if (isPartnerTyping) {
+            statusEl.innerText = "typing...";
+            statusEl.className = "status-typing";
+        } else if (latestPartnerPresence.state === "online") {
+            statusEl.innerText = "Online";
+            statusEl.className = "status-online";
+        } else if (latestPartnerPresence.lastSeen) {
+            const t = new Date(latestPartnerPresence.lastSeen).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+            statusEl.innerText = `Last seen at ${t}`;
+            statusEl.className = "status-offline";
+        } else {
+            statusEl.innerText = "Offline";
+            statusEl.className = "status-offline";
+        }
+    }
+
+    partnerStatusRef = db.ref(`users/${partnerConn.username}/status`);
+    partnerStatusRef.on("value", snap => {
+        if (token !== activeChatToken) return;
+        latestPartnerPresence = snap.val() || { state: "offline", lastSeen: null };
+        updateHeaderStatusText();
+    });
+
+    partnerTypingRef = db.ref(`rooms/${activeRoomId}/typing/${partnerConn.username}`);
+    partnerTypingRef.on("value", snap => {
+        if (token !== activeChatToken) return;
+        isPartnerTyping = snap.val() === true;
+        updateHeaderStatusText();
+    });
+
+    // Listen to Messages
+    activeMsgRef = db.ref(`rooms/${activeRoomId}/messages`);
+    activeMsgRef.on("value", snap => {
+        if (token !== activeChatToken) return;
+        const data = snap.val();
+        messagesContainer.innerHTML = "";
+        if (!data) {
+            refreshIcons();
+            return;
+        }
+
+        const now = Date.now();
+        Object.entries(data).forEach(([msgId, msg]) => {
+            if (msg.expiresAt && now >= msg.expiresAt) {
+                db.ref(`rooms/${activeRoomId}/messages/${msgId}`).remove();
+                return;
+            }
+            // Mark incoming message as read immediately
+            if (msg.sender !== currentUser.username && !msg.read) {
+                db.ref(`rooms/${activeRoomId}/messages/${msgId}`).update({ read: true });
+            }
+            renderMessageBubble(msgId, msg);
+        });
+
+        refreshIcons();
+        messagesContainer.scrollTop = messagesContainer.scrollHeight;
+    });
+
+    // Auto-delete expired photos every 20s
+    purgeInterval = setInterval(() => {
+        if (token !== activeChatToken) return;
+        const now = Date.now();
+        db.ref(`rooms/${activeRoomId}/messages`).once("value", snap => {
+            const data = snap.val();
+            if (!data) return;
+            Object.entries(data).forEach(([id, item]) => {
+                if (item.expiresAt && now >= item.expiresAt) {
+                    db.ref(`rooms/${activeRoomId}/messages/${id}`).remove();
+                }
+            });
+        });
+    }, 20000);
+}
+
+function leaveChatRoom(updateHistory = true) {
+    if (activeRoomId && currentUser) {
+        db.ref(`rooms/${activeRoomId}/typing/${currentUser.username}`).set(false);
+    }
+    detachActiveChatListeners();
+    activeChatToken += 1;
+    messagesContainer.innerHTML = "";
+    activePartner = null;
+    activeRoomId = null;
+    renderChatList(document.getElementById("search-chats").value);
+    showScreen("home", false);
+    if (updateHistory) {
+        history.replaceState({ screen: "home" }, "", "");
+    }
+}
+
+document.getElementById("chat-back-btn").addEventListener("click", () => leaveChatRoom(true));
+
+// Typing Indicator Broadcast
+let typingTimer = null;
+messageInput.addEventListener("input", () => {
+    if (!activeRoomId) return;
+    db.ref(`rooms/${activeRoomId}/typing/${currentUser.username}`).set(true);
+    clearTimeout(typingTimer);
+    typingTimer = setTimeout(() => {
+        if (activeRoomId) {
+            db.ref(`rooms/${activeRoomId}/typing/${currentUser.username}`).set(false);
+        }
+    }, 1800);
+});
+
+// Send Text Message
+async function sendTextMessage() {
+    const text = messageInput.value.trim();
+    if (!text || !activeRoomId) return;
+
+    const now = Date.now();
+    const payload = {
+        sender: currentUser.username,
+        type: "text",
+        text: text,
+        timestamp: now,
+        read: false
+    };
+
+    messageInput.value = "";
+    db.ref(`rooms/${activeRoomId}/typing/${currentUser.username}`).set(false);
+    await db.ref(`rooms/${activeRoomId}/messages`).push(payload);
+    await db.ref(`rooms/${activeRoomId}/lastMessage`).set(payload);
+}
+
+document.getElementById("send-btn").addEventListener("click", sendTextMessage);
+messageInput.addEventListener("keypress", (e) => {
+    if (e.key === "Enter") sendTextMessage();
+});
+
+// Send Photo (30-Minute Auto-Delete)
+document.getElementById("attach-btn").addEventListener("click", () => {
+    document.getElementById("image-input").click();
+});
+
+document.getElementById("image-input").addEventListener("change", async (e) => {
+    const file = e.target.files[0];
+    if (!file || !activeRoomId) return;
+
+    try {
+        const compressed = await compressImage(file, 800, 0.72);
+        const now = Date.now();
+        const payload = {
+            sender: currentUser.username,
+            type: "image",
+            imageData: compressed,
+            timestamp: now,
+            expiresAt: now + THIRTY_MINUTES_MS,
+            read: false
+        };
+
+        await db.ref(`rooms/${activeRoomId}/messages`).push(payload);
+        await db.ref(`rooms/${activeRoomId}/lastMessage`).set(payload);
+    } catch (err) {
+        alert("Failed to process image.");
+    }
+    e.target.value = "";
+});
+
+// Render Message Bubble with Read Ticks, 3 Mutually Exclusive Emojis, & Delete Confirmation
+function renderMessageBubble(msgId, msg) {
+    const isMine = msg.sender === currentUser.username;
+    const row = document.createElement("div");
+    row.className = `msg-row ${isMine ? "sent" : "received"}`;
+
+    const bubble = document.createElement("div");
+    bubble.className = "msg-bubble";
+
+    if (msg.type === "image") {
+        const img = document.createElement("img");
+        img.src = msg.imageData;
+        img.className = "msg-image";
+        img.addEventListener("click", () => openFullscreenViewer(msg.imageData));
+        bubble.appendChild(img);
+
+        const minsLeft = Math.max(1, Math.ceil((msg.expiresAt - Date.now()) / 60000));
+        const expTag = document.createElement("span");
+        expTag.className = "expiry-tag";
+        expTag.innerHTML = `<i data-lucide="clock" class="tiny-icon"></i> Deletes in ${minsLeft}m`;
+        bubble.appendChild(expTag);
+    } else {
+        const txt = document.createElement("div");
+        txt.innerText = msg.text;
+        bubble.appendChild(txt);
+    }
+
+    row.appendChild(bubble);
+
+    // 3 Mutually Exclusive Emoji Reactions (❤️, 👍, 😡)
+    const allowedEmojis = ["❤️", "👍", "😡"];
+    const reactionsObj = msg.reactions || {};
+    const reactStrip = document.createElement("div");
+    reactStrip.className = "reaction-strip";
+
+    allowedEmojis.forEach(emoji => {
+        const usersMap = reactionsObj[emoji] || {};
+        const count = Object.keys(usersMap).length;
+        const iReacted = !!usersMap[currentUser.username];
+
+        const chip = document.createElement("button");
+        chip.className = `react-chip ${iReacted ? "active-react" : ""}`;
+        chip.innerText = count > 0 ? `${emoji} ${count}` : emoji;
+        chip.style.opacity = count > 0 ? "1" : "0.6";
+        chip.addEventListener("click", () => toggleExclusiveReaction(msgId, emoji));
+        reactStrip.appendChild(chip);
+    });
+
+    row.appendChild(reactStrip);
+
+    // Footer: Time + Read Receipt + Delete with Confirmation
+    const footer = document.createElement("div");
+    footer.className = "msg-footer";
+    const timeStr = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+    const tickHtml = isMine
+        ? (msg.read ? `<span class="tick-read">✓✓</span>` : `<span>✓</span>`)
+        : "";
+
+    footer.innerHTML = `<span>${timeStr}</span>${tickHtml}`;
+
+    if (isMine) {
+        const delBtn = document.createElement("button");
+        delBtn.className = "msg-del-btn";
+        delBtn.title = "Delete for Everyone";
+        delBtn.innerHTML = `<i data-lucide="trash-2" class="tiny-icon"></i>`;
+        delBtn.addEventListener("click", () => {
+            if (confirm("Delete this message permanently for everyone?")) {
+                db.ref(`rooms/${activeRoomId}/messages/${msgId}`).remove();
+            }
+        });
+        footer.appendChild(delBtn);
+    }
+
+    row.appendChild(footer);
+    messagesContainer.appendChild(row);
+}
+
+// One emoji at a time per user: selecting one removes the previous one
+function toggleExclusiveReaction(msgId, chosenEmoji) {
+    const allowedEmojis = ["❤️", "👍", "😡"];
+    const msgReactRef = db.ref(`rooms/${activeRoomId}/messages/${msgId}/reactions`);
+
+    msgReactRef.once("value", snap => {
+        const current = snap.val() || {};
+        const wasAlreadySelected = current[chosenEmoji] && current[chosenEmoji][currentUser.username];
+
+        // Remove user's previous reaction from all 3 emojis
+        allowedEmojis.forEach(em => {
+            if (current[em] && current[em][currentUser.username]) {
+                delete current[em][currentUser.username];
+            }
+        });
+
+        // If it wasn't already selected, apply the newly chosen emoji
+        if (!wasAlreadySelected) {
+            if (!current[chosenEmoji]) current[chosenEmoji] = {};
+            current[chosenEmoji][currentUser.username] = true;
+        }
+
+        msgReactRef.set(current);
+    });
+}
+
+// ==========================================
+// 12. TRICKY FULLSCREEN IMAGE VIEWER & HIDDEN LONG-PRESS DOWNLOAD
+// ==========================================
+const ivModal = document.getElementById("image-viewer-modal");
+const fullImg = document.getElementById("fullscreen-img");
+let longPressTimer = null;
+
+function openFullscreenViewer(src) {
+    fullImg.src = src;
+    ivModal.classList.remove("hidden");
+    history.pushState({ screen: "chat", viewer: true }, "", "");
+    refreshIcons();
+}
+
+function closeFullscreenViewer() {
+    clearTimeout(longPressTimer);
+    ivModal.classList.add("hidden");
+    fullImg.src = "";
+}
+
+document.getElementById("close-iv-btn").addEventListener("click", closeFullscreenViewer);
+
+// Hidden 1.5-second Long-Press on the fullscreen image triggers silent download
+function triggerSilentDownload() {
+    if (!fullImg.src) return;
+    const link = document.createElement("a");
+    link.href = fullImg.src;
+    link.download = `PinDrop_${Date.now()}.jpg`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    alert("Photo saved to device.");
+}
+
+fullImg.addEventListener("touchstart", () => {
+    clearTimeout(longPressTimer);
+    longPressTimer = setTimeout(triggerSilentDownload, 1500);
+});
+fullImg.addEventListener("touchend", () => clearTimeout(longPressTimer));
+fullImg.addEventListener("touchmove", () => clearTimeout(longPressTimer));
+
+fullImg.addEventListener("mousedown", () => {
+    clearTimeout(longPressTimer);
+    longPressTimer = setTimeout(triggerSilentDownload, 1500);
+});
+fullImg.addEventListener("mouseup", () => clearTimeout(longPressTimer));
+fullImg.addEventListener("mouseleave", () => clearTimeout(longPressTimer));
+
+// ==========================================
+// 13. CHAT OPTIONS MODAL (LOCK, ARCHIVE, TWO-WAY DELETE)
+// ==========================================
+document.getElementById("room-options-btn").addEventListener("click", () => {
+    document.getElementById("room-lock-btn-text").innerText = activePartner.locked ? "Unlock This Chat" : "Lock This Chat";
+    document.getElementById("room-archive-btn-text").innerText = activePartner.archived ? "Unarchive Chat" : "Archive This Chat";
+    document.getElementById("room-options-modal").classList.remove("hidden");
+    refreshIcons();
+});
+
+document.getElementById("toggle-room-lock-btn").addEventListener("click", async () => {
+    const nextLocked = !activePartner.locked;
+    activePartner.locked = nextLocked;
+    await db.ref(`users/${currentUser.username}/connections/${activePartner.username}`).update({ locked: nextLocked });
+    document.getElementById("room-options-modal").classList.add("hidden");
+    alert(nextLocked ? "Chat locked with your password." : "Chat unlocked.");
+});
+
+document.getElementById("toggle-room-archive-btn").addEventListener("click", async () => {
+    const nextArchived = !activePartner.archived;
+    activePartner.archived = nextArchived;
+    await db.ref(`users/${currentUser.username}/connections/${activePartner.username}`).update({ archived: nextArchived });
+    document.getElementById("room-options-modal").classList.add("hidden");
+    leaveChatRoom(true);
+});
+
+document.getElementById("clear-history-btn").addEventListener("click", async () => {
+    if (confirm("Clear all messages in this chat for everyone?")) {
+        await db.ref(`rooms/${activeRoomId}/messages`).remove();
+        await db.ref(`rooms/${activeRoomId}/lastMessage`).remove();
+        document.getElementById("room-options-modal").classList.add("hidden");
+    }
+});
+
+document.getElementById("remove-chat-btn").addEventListener("click", async () => {
+    if (confirm(`Delete this entire conversation with ${activePartner.name} permanently for BOTH users?`)) {
+        const pUser = activePartner.username;
+        const rId = activeRoomId;
+        document.getElementById("room-options-modal").classList.add("hidden");
+        await db.ref(`rooms/${rId}`).remove();
+        await db.ref(`users/${currentUser.username}/connections/${pUser}`).remove();
+        await db.ref(`users/${pUser}/connections/${currentUser.username}`).remove();
+        leaveChatRoom(true);
+    }
+});
+
+// ==========================================
+// 14. FACEBOOK-STYLE SETTINGS & ACCOUNT DELETION
 // ==========================================
 function openSettingsHub() {
-    document.getElementById("fb-menu-avatar").innerText = userProfile.name.charAt(0).toUpperCase();
-    document.getElementById("fb-menu-avatar").style.backgroundColor = getAvatarColor(userProfile.name);
-    document.getElementById("fb-menu-name").innerText = userProfile.name;
-    document.getElementById("fb-menu-bio").innerText = userProfile.bio;
-    document.getElementById("fb-menu-uid").innerText = userProfile.uid;
+    document.getElementById("fb-menu-avatar").innerText = currentUser.name.charAt(0).toUpperCase();
+    document.getElementById("fb-menu-avatar").style.backgroundColor = getAvatarColor(currentUser.username);
+    document.getElementById("fb-menu-name").innerText = currentUser.name;
+    document.getElementById("fb-menu-bio").innerText = currentUser.bio;
+    document.getElementById("fb-menu-handle").innerText = `@${currentUser.username}`;
 
-    document.getElementById("profile-avatar-letter").innerText = userProfile.name.charAt(0).toUpperCase();
-    document.getElementById("profile-avatar-letter").style.backgroundColor = getAvatarColor(userProfile.name);
-    document.getElementById("edit-profile-name").value = userProfile.name;
-    document.getElementById("edit-profile-bio").value = userProfile.bio;
-    document.getElementById("display-uid").innerText = userProfile.uid;
+    document.getElementById("profile-avatar-letter").innerText = currentUser.name.charAt(0).toUpperCase();
+    document.getElementById("profile-avatar-letter").style.backgroundColor = getAvatarColor(currentUser.username);
+    document.getElementById("display-username").innerText = `@${currentUser.username}`;
+    document.getElementById("edit-profile-name").value = currentUser.name;
+    document.getElementById("edit-profile-bio").value = currentUser.bio;
 
     document.getElementById("app-lock-toggle").checked = !!securityPrefs.appLock;
     document.getElementById("privacy-shield-toggle").checked = !!securityPrefs.privacyShield;
@@ -485,8 +1156,42 @@ document.getElementById("settings-back-btn").addEventListener("click", () => {
         closeSettingsSubpage();
     } else {
         resetDeleteConfirmation();
-        renderSavedChatList();
+        renderChatList();
         showScreen("home", false);
+    }
+});
+
+document.getElementById("save-profile-btn").addEventListener("click", async () => {
+    const newName = document.getElementById("edit-profile-name").value.trim();
+    const newBio = document.getElementById("edit-profile-bio").value.trim() || "Encrypted & Private";
+    if (!newName) {
+        alert("Display name cannot be empty.");
+        return;
+    }
+
+    currentUser.name = newName;
+    currentUser.bio = newBio;
+    localStorage.setItem(USER_STORAGE_KEY, JSON.stringify(currentUser));
+    await db.ref(`users/${currentUser.username}`).update({ name: newName, bio: newBio });
+
+    document.getElementById("fb-menu-name").innerText = newName;
+    document.getElementById("fb-menu-bio").innerText = newBio;
+    document.getElementById("profile-avatar-letter").innerText = newName.charAt(0).toUpperCase();
+    alert("Profile updated.");
+});
+
+document.getElementById("copy-username-btn").addEventListener("click", () => {
+    navigator.clipboard.writeText(`@${currentUser.username}`);
+    alert(`Copied: @${currentUser.username}`);
+});
+
+document.getElementById("share-username-btn").addEventListener("click", () => {
+    const msg = `Connect with me on PinDrop! Username: @${currentUser.username}`;
+    if (navigator.share) {
+        navigator.share({ title: "PinDrop Username", text: msg });
+    } else {
+        navigator.clipboard.writeText(msg);
+        alert("Username copied for sharing.");
     }
 });
 
@@ -500,85 +1205,19 @@ document.getElementById("privacy-shield-toggle").addEventListener("change", (e) 
     localStorage.setItem(SECURITY_PREFS_KEY, JSON.stringify(securityPrefs));
 });
 
-document.getElementById("copy-uid-btn").addEventListener("click", () => {
-    navigator.clipboard.writeText(userProfile.uid);
-    alert("Permanent ID copied: " + userProfile.uid);
-});
-
-document.getElementById("share-uid-btn").addEventListener("click", () => {
-    const shareText = `Connect with me on PinDrop! Permanent ID: ${userProfile.uid}`;
-    if (navigator.share) {
-        navigator.share({ title: "PinDrop ID", text: shareText });
-    } else {
-        navigator.clipboard.writeText(shareText);
-        alert("ID copied to clipboard for sharing.");
+document.getElementById("logout-btn").addEventListener("click", async () => {
+    if (!confirm("Sign out of your account?")) return;
+    if (currentUser) {
+        await db.ref(`users/${currentUser.username}/status`).set({
+            state: "offline",
+            lastSeen: firebase.database.ServerValue.TIMESTAMP
+        });
     }
-});
-
-// ==========================================
-// 10. ACCOUNT CREATION & 5s COOLDOWN DELETION
-// ==========================================
-function initApp() {
-    if (userProfile && userProfile.uid) {
-        renderSavedChatList();
-        showScreen("home", false);
-        history.replaceState({ screen: "home" }, "", "");
-        if (securityPrefs.appLock) {
-            document.getElementById("lock-subtitle").innerText = "Enter your Security PIN to unlock";
-            document.getElementById("lock-overlay").classList.remove("hidden");
-        }
-    } else {
-        showScreen("onboarding", false);
-    }
-    refreshIcons();
-}
-
-document.getElementById("create-profile-btn").addEventListener("click", async () => {
-    const name = document.getElementById("setup-name").value.trim();
-    const bio = document.getElementById("setup-bio").value.trim() || "Encrypted & Private";
-    const pin = document.getElementById("setup-pin").value.trim();
-
-    if (!name || pin.length < 4) {
-        alert("Please enter your Display Name and a 4 to 8 digit Security PIN.");
-        return;
-    }
-
-    const uid = "PD-" + Math.random().toString(36).substring(2, 8).toUpperCase();
-    const pinHash = await sha256(pin);
-
-    userProfile = {
-        uid: uid,
-        name: name,
-        bio: bio,
-        pinHash: pinHash,
-        createdAt: Date.now()
-    };
-
-    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
-    await db.ref(`users/${uid}`).set({ name, bio, createdAt: userProfile.createdAt });
-
-    renderSavedChatList();
-    showScreen("home", false);
-});
-
-document.getElementById("save-profile-btn").addEventListener("click", async () => {
-    const updatedName = document.getElementById("edit-profile-name").value.trim();
-    const updatedBio = document.getElementById("edit-profile-bio").value.trim();
-    if (!updatedName) {
-        alert("Display name cannot be empty.");
-        return;
-    }
-
-    userProfile.name = updatedName;
-    userProfile.bio = updatedBio || "Encrypted & Private";
-    localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(userProfile));
-
-    document.getElementById("profile-avatar-letter").innerText = userProfile.name.charAt(0).toUpperCase();
-    document.getElementById("fb-menu-name").innerText = userProfile.name;
-    document.getElementById("fb-menu-bio").innerText = userProfile.bio;
-
-    await db.ref(`users/${userProfile.uid}`).update({ name: userProfile.name, bio: userProfile.bio });
-    alert("Profile saved permanently.");
+    clearChatListListeners();
+    detachActiveChatListeners();
+    localStorage.removeItem(USER_STORAGE_KEY);
+    currentUser = null;
+    showScreen("auth", false);
 });
 
 const deleteStep1Btn = document.getElementById("delete-step1-btn");
@@ -594,7 +1233,7 @@ function resetDeleteConfirmation() {
 }
 
 deleteStep1Btn.addEventListener("click", () => {
-    if (!confirm("Are you sure you want to initiate permanent account deletion?")) return;
+    if (!confirm("Are you sure you want to permanently delete your account?")) return;
     deleteStep1Btn.classList.add("hidden");
     deleteConfirmBox.classList.remove("hidden");
     deleteStep2Btn.disabled = true;
@@ -617,674 +1256,17 @@ deleteStep1Btn.addEventListener("click", () => {
 document.getElementById("cancel-delete-btn").addEventListener("click", resetDeleteConfirmation);
 
 deleteStep2Btn.addEventListener("click", async () => {
-    if (userProfile && userProfile.uid) {
-        await db.ref(`users/${userProfile.uid}`).remove();
+    if (currentUser && currentUser.username) {
+        await db.ref(`users/${currentUser.username}`).remove();
     }
-    localStorage.removeItem(PROFILE_STORAGE_KEY);
-    localStorage.removeItem(ROOMS_STORAGE_KEY);
+    clearChatListListeners();
+    detachActiveChatListeners();
+    localStorage.removeItem(USER_STORAGE_KEY);
     localStorage.removeItem(SECURITY_PREFS_KEY);
-    userProfile = null;
-    savedRooms = [];
+    currentUser = null;
     resetDeleteConfirmation();
-    showScreen("onboarding", false);
+    showScreen("auth", false);
 });
 
-// ==========================================
-// 11. SAVED CHATS LIST & VALIDATED ROOM ACCESS
-// ==========================================
-function saveRoomsToLocal() {
-    localStorage.setItem(ROOMS_STORAGE_KEY, JSON.stringify(savedRooms));
-}
-
-function renderSavedChatList(filterText = "") {
-    const container = document.getElementById("chat-list-container");
-    container.innerHTML = "";
-
-    const filtered = savedRooms.filter(r =>
-        !!r.archived === isArchiveView &&
-        r.label.toLowerCase().includes(filterText.toLowerCase())
-    );
-
-    if (filtered.length === 0) {
-        container.innerHTML = `
-            <div class="empty-state">
-                <i data-lucide="${isArchiveView ? "archive" : "message-square-lock"}"></i>
-                <h3>${isArchiveView ? "No Archived Chats" : "No Saved Secret Rooms"}</h3>
-                <p>${isArchiveView ? "Archived conversations will appear here." : 'Tap "New Secret Code" below to create or join an encrypted room.'}</p>
-            </div>
-        `;
-        refreshIcons();
-        return;
-    }
-
-    filtered.sort((a, b) => (b.lastUpdated || 0) - (a.lastUpdated || 0));
-
-    filtered.forEach(room => {
-        const isChecked = selectedRoomHashes.has(room.roomHash);
-        const item = document.createElement("div");
-        item.className = `chat-item ${isChecked ? "selected-row" : ""}`;
-        const avatarBg = getAvatarColor(room.roomHash || room.label);
-        const timeText = room.lastUpdated
-            ? new Date(room.lastUpdated).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
-            : "";
-
-        item.innerHTML = `
-            ${isSelectMode ? `<input type="checkbox" class="select-checkbox" ${isChecked ? "checked" : ""}>` : ""}
-            <div class="room-avatar" style="background-color:${avatarBg};">${room.label.charAt(0).toUpperCase()}</div>
-            <div class="chat-item-info">
-                <div class="chat-item-top">
-                    <h3>
-                        ${room.label}
-                        ${room.locked ? `<i data-lucide="lock" class="tiny-icon"></i>` : ""}
-                    </h3>
-                    <span class="chat-time">${timeText}</span>
-                </div>
-                <p class="chat-preview">${room.locked ? "Locked conversation • Tap to unlock" : (room.lastPreview || "Tap to open encrypted chat")}</p>
-            </div>
-        `;
-
-        item.addEventListener("click", () => {
-            if (isSelectMode) {
-                if (selectedRoomHashes.has(room.roomHash)) {
-                    selectedRoomHashes.delete(room.roomHash);
-                } else {
-                    selectedRoomHashes.add(room.roomHash);
-                }
-                updateSelectionCount();
-                renderSavedChatList(filterText);
-            } else {
-                openChatRoom(room, false);
-            }
-        });
-        container.appendChild(item);
-    });
-    refreshIcons();
-}
-
-document.getElementById("search-chats").addEventListener("input", (e) => {
-    renderSavedChatList(e.target.value);
-});
-
-document.getElementById("new-chat-fab").addEventListener("click", () => {
-    document.getElementById("new-room-code").value = "";
-    document.getElementById("new-room-modal").classList.remove("hidden");
-    refreshIcons();
-});
-
-// Join Existing Room (Validates that the secret code actually exists!)
-document.getElementById("join-existing-room-btn").addEventListener("click", async () => {
-    const secretCode = document.getElementById("new-room-code").value.trim();
-    if (secretCode.length < 4) {
-        alert("Please enter a valid Secret Code (minimum 4 characters).");
-        return;
-    }
-
-    const roomHash = await sha256("PinDrop_Room_" + secretCode);
-    const roomSnap = await db.ref(`rooms/${roomHash}`).once("value");
-
-    if (!roomSnap.exists()) {
-        alert("Invalid Secret Code! No active room exists with this code. Check the code or create a new room.");
-        return;
-    }
-
-    await connectAndOpenRoom(roomHash, secretCode);
-});
-
-// Create Brand-New Secret Room
-document.getElementById("create-new-room-btn").addEventListener("click", async () => {
-    const secretCode = document.getElementById("new-room-code").value.trim();
-    if (secretCode.length < 4) {
-        alert("Please choose a strong Secret Code (minimum 4 characters).");
-        return;
-    }
-
-    const roomHash = await sha256("PinDrop_Room_" + secretCode);
-    await db.ref(`rooms/${roomHash}/meta`).set({
-        createdBy: userProfile.uid,
-        createdAt: Date.now()
-    });
-
-    await connectAndOpenRoom(roomHash, secretCode);
-});
-
-async function connectAndOpenRoom(roomHash, secretCode) {
-    await db.ref(`rooms/${roomHash}/members/${userProfile.uid}`).set({
-        name: userProfile.name,
-        bio: userProfile.bio,
-        joinedAt: Date.now()
-    });
-
-    let resolvedLabel = "Room • " + roomHash.slice(0, 6).toUpperCase();
-    const membersSnap = await db.ref(`rooms/${roomHash}/members`).once("value");
-    const members = membersSnap.val();
-    if (members) {
-        const partnerEntry = Object.entries(members).find(([uid]) => uid !== userProfile.uid);
-        if (partnerEntry && partnerEntry[1].name) {
-            resolvedLabel = partnerEntry[1].name;
-        }
-    }
-
-    let existing = savedRooms.find(r => r.roomHash === roomHash);
-    if (!existing) {
-        existing = {
-            roomHash: roomHash,
-            label: resolvedLabel,
-            secretCode: secretCode,
-            lastPreview: "Encrypted room connected",
-            lastUpdated: Date.now(),
-            locked: false,
-            archived: false
-        };
-        savedRooms.push(existing);
-    } else {
-        existing.archived = false;
-        if (resolvedLabel && !resolvedLabel.startsWith("Room •")) {
-            existing.label = resolvedLabel;
-        }
-    }
-
-    saveRoomsToLocal();
-    document.getElementById("new-room-modal").classList.add("hidden");
-    openChatRoom(existing, true);
-}
-
-// ==========================================
-// 12. ACTIVE CONVERSATION (CLEAN BUFFER RESET)
-// ==========================================
-const messagesContainer = document.getElementById("messages-container");
-const messageInput = document.getElementById("message-input");
-const viewOnceBtn = document.getElementById("view-once-btn");
-const editBanner = document.getElementById("edit-banner");
-
-function detachRoomListeners() {
-    if (messagesRef) {
-        messagesRef.off();
-        messagesRef = null;
-    }
-    if (roomMembersRef) {
-        roomMembersRef.off();
-        roomMembersRef = null;
-    }
-    if (purgeInterval) {
-        clearInterval(purgeInterval);
-        purgeInterval = null;
-    }
-}
-
-async function openChatRoom(room, bypassLock = false) {
-    // Enforce Individual Chat PIN Lock
-    if (room.locked && !bypassLock) {
-        pendingUnlockRoom = room;
-        document.getElementById("unlock-pin-input").value = "";
-        document.getElementById("lock-subtitle").innerText = `Enter Security PIN to open "${room.label}"`;
-        document.getElementById("cancel-chat-unlock-btn").classList.remove("hidden");
-        document.getElementById("lock-overlay").classList.remove("hidden");
-        return;
-    }
-
-    // Immediately wipe previous room listeners & DOM buffer to prevent message flash glitch
-    detachRoomListeners();
-    activeRoomToken += 1;
-    const currentToken = activeRoomToken;
-    messagesContainer.innerHTML = "";
-
-    activeRoom = room;
-    cryptoKey = await deriveRoomKey(room.secretCode);
-
-    const avatarEl = document.getElementById("active-room-avatar");
-    avatarEl.innerText = room.label.charAt(0).toUpperCase();
-    avatarEl.style.backgroundColor = getAvatarColor(room.roomHash || room.label);
-    document.getElementById("active-room-name").innerText = room.label;
-
-    showScreen("chat", true);
-
-    // Watch if room is deleted by partner (Two-Way Delete Sync)
-    roomMembersRef = db.ref(`rooms/${room.roomHash}`);
-    roomMembersRef.on("value", snap => {
-        if (currentToken !== activeRoomToken) return;
-        if (!snap.exists() && activeRoom && activeRoom.roomHash === room.roomHash) {
-            savedRooms = savedRooms.filter(r => r.roomHash !== room.roomHash);
-            saveRoomsToLocal();
-            alert("This conversation was deleted for everyone.");
-            leaveChatRoom(true);
-            return;
-        }
-        const val = snap.val();
-        if (val && val.members) {
-            const partnerEntry = Object.entries(val.members).find(([uid]) => uid !== userProfile.uid);
-            if (partnerEntry && partnerEntry[1].name && activeRoom.label !== partnerEntry[1].name) {
-                activeRoom.label = partnerEntry[1].name;
-                saveRoomsToLocal();
-                document.getElementById("active-room-name").innerText = activeRoom.label;
-                avatarEl.innerText = activeRoom.label.charAt(0).toUpperCase();
-            }
-        }
-    });
-
-    listenToMessages(room.roomHash, cryptoKey, currentToken);
-    startAutoPurgeWorker(room.roomHash, currentToken);
-}
-
-function leaveChatRoom(updateHistory = true) {
-    detachRoomListeners();
-    activeRoomToken += 1;
-    messagesContainer.innerHTML = "";
-    activeRoom = null;
-    cryptoKey = null;
-    editingMessageId = null;
-    editingOldPayload = null;
-    editBanner.classList.add("hidden");
-    renderSavedChatList();
-    showScreen("home", false);
-    if (updateHistory) {
-        history.replaceState({ screen: "home" }, "", "");
-    }
-}
-
-document.getElementById("back-home-btn").addEventListener("click", () => leaveChatRoom(true));
-
-document.getElementById("room-info-btn").addEventListener("click", () => {
-    document.getElementById("rename-room-input").value = activeRoom.label;
-    document.getElementById("room-lock-btn-text").innerText = activeRoom.locked ? "Unlock This Chat" : "Lock This Chat";
-    document.getElementById("room-archive-btn-text").innerText = activeRoom.archived ? "Unarchive Chat" : "Archive This Chat";
-    document.getElementById("room-options-modal").classList.remove("hidden");
-    refreshIcons();
-});
-
-document.getElementById("save-room-name-btn").addEventListener("click", () => {
-    const newName = document.getElementById("rename-room-input").value.trim();
-    if (newName) {
-        activeRoom.label = newName;
-        saveRoomsToLocal();
-        document.getElementById("active-room-name").innerText = newName;
-        document.getElementById("active-room-avatar").innerText = newName.charAt(0).toUpperCase();
-        document.getElementById("room-options-modal").classList.add("hidden");
-    }
-});
-
-document.getElementById("toggle-room-lock-btn").addEventListener("click", () => {
-    activeRoom.locked = !activeRoom.locked;
-    saveRoomsToLocal();
-    document.getElementById("room-options-modal").classList.add("hidden");
-    alert(activeRoom.locked ? "Chat locked with your Security PIN." : "Chat unlocked.");
-});
-
-document.getElementById("toggle-room-archive-btn").addEventListener("click", () => {
-    activeRoom.archived = !activeRoom.archived;
-    saveRoomsToLocal();
-    document.getElementById("room-options-modal").classList.add("hidden");
-    leaveChatRoom(true);
-});
-
-document.getElementById("clear-history-btn").addEventListener("click", async () => {
-    if (confirm("Delete all messages in this conversation for everyone?")) {
-        await db.ref(`rooms/${activeRoom.roomHash}/messages`).remove();
-        activeRoom.lastPreview = "Chat cleared";
-        activeRoom.lastUpdated = Date.now();
-        saveRoomsToLocal();
-        document.getElementById("room-options-modal").classList.add("hidden");
-    }
-});
-
-// Two-Way Room Deletion (Deletes for both users!)
-document.getElementById("remove-chat-btn").addEventListener("click", async () => {
-    if (confirm("Delete this entire chat room permanently for BOTH you and the other user?")) {
-        const targetHash = activeRoom.roomHash;
-        savedRooms = savedRooms.filter(r => r.roomHash !== targetHash);
-        saveRoomsToLocal();
-        document.getElementById("room-options-modal").classList.add("hidden");
-        await db.ref(`rooms/${targetHash}`).remove();
-        leaveChatRoom(true);
-    }
-});
-
-viewOnceBtn.addEventListener("click", () => {
-    isViewOnceMode = !isViewOnceMode;
-    viewOnceBtn.classList.toggle("active-burn", isViewOnceMode);
-});
-
-document.getElementById("cancel-edit-btn").addEventListener("click", () => {
-    editingMessageId = null;
-    editingOldPayload = null;
-    editBanner.classList.add("hidden");
-    messageInput.value = "";
-});
-
-async function sendTextMessage() {
-    const text = messageInput.value.trim();
-    if (!text || !activeRoom) return;
-
-    const now = Date.now();
-
-    if (editingMessageId && editingOldPayload) {
-        const updatedHistory = editingOldPayload.history || [];
-        updatedHistory.push({ text: editingOldPayload.text, editedAt: now });
-
-        const newPayload = { ...editingOldPayload, text, edited: true, history: updatedHistory };
-        const encrypted = await encryptData(newPayload);
-        await db.ref(`rooms/${activeRoom.roomHash}/messages/${editingMessageId}`).update({
-            enc: encrypted,
-            updatedAt: now
-        });
-
-        editingMessageId = null;
-        editingOldPayload = null;
-        editBanner.classList.add("hidden");
-        messageInput.value = "";
-        return;
-    }
-
-    const payload = {
-        senderId: userProfile.uid,
-        senderName: userProfile.name,
-        type: "text",
-        text: text,
-        viewOnce: isViewOnceMode,
-        edited: false,
-        history: [],
-        timestamp: now
-    };
-
-    const encrypted = await encryptData(payload);
-    await db.ref(`rooms/${activeRoom.roomHash}/messages`).push({
-        enc: encrypted,
-        createdAt: now,
-        expiresAt: null
-    });
-
-    activeRoom.lastPreview = isViewOnceMode ? "View-once secret message" : text;
-    activeRoom.lastUpdated = now;
-    saveRoomsToLocal();
-
-    messageInput.value = "";
-    if (isViewOnceMode) {
-        isViewOnceMode = false;
-        viewOnceBtn.classList.remove("active-burn");
-    }
-}
-
-document.getElementById("send-btn").addEventListener("click", sendTextMessage);
-messageInput.addEventListener("keypress", (e) => {
-    if (e.key === "Enter") sendTextMessage();
-});
-
-document.getElementById("attach-btn").addEventListener("click", () => {
-    document.getElementById("image-input").click();
-});
-
-document.getElementById("image-input").addEventListener("change", async (e) => {
-    const file = e.target.files[0];
-    if (!file || !activeRoom) return;
-
-    try {
-        const compressedBase64 = await compressImage(file, 800, 0.7);
-        const now = Date.now();
-        const expiresAt = now + THIRTY_MINUTES_MS;
-
-        const payload = {
-            senderId: userProfile.uid,
-            senderName: userProfile.name,
-            type: "image",
-            imageData: compressedBase64,
-            viewOnce: isViewOnceMode,
-            timestamp: now,
-            expiresAt: expiresAt
-        };
-
-        const encrypted = await encryptData(payload);
-        await db.ref(`rooms/${activeRoom.roomHash}/messages`).push({
-            enc: encrypted,
-            createdAt: now,
-            expiresAt: expiresAt
-        });
-
-        activeRoom.lastPreview = "Encrypted photo (30m auto-delete)";
-        activeRoom.lastUpdated = now;
-        saveRoomsToLocal();
-
-        if (isViewOnceMode) {
-            isViewOnceMode = false;
-            viewOnceBtn.classList.remove("active-burn");
-        }
-    } catch (err) {
-        alert("Could not process image.");
-    }
-    e.target.value = "";
-});
-
-// ==========================================
-// 13. REAL-TIME LISTENER & MESSAGE DELETE CONFIRMATION
-// ==========================================
-function listenToMessages(roomHash, roomCryptoKey, token) {
-    messagesRef = db.ref(`rooms/${roomHash}/messages`);
-    messagesRef.on("value", async (snapshot) => {
-        if (token !== activeRoomToken) return;
-
-        const data = snapshot.val();
-        if (!data) {
-            if (token === activeRoomToken) {
-                messagesContainer.innerHTML = "";
-                refreshIcons();
-            }
-            return;
-        }
-
-        const now = Date.now();
-        const entries = Object.entries(data);
-        const decryptedItems = [];
-
-        for (const [msgId, rawMsg] of entries) {
-            if (rawMsg.expiresAt && now >= rawMsg.expiresAt) {
-                db.ref(`rooms/${roomHash}/messages/${msgId}`).remove();
-                continue;
-            }
-            const decrypted = await decryptData(rawMsg.enc, roomCryptoKey);
-            if (decrypted) {
-                decryptedItems.push({ msgId, decrypted, reactions: rawMsg.reactions || {} });
-            }
-        }
-
-        // Verify user hasn't switched rooms while decrypting
-        if (token !== activeRoomToken) return;
-
-        messagesContainer.innerHTML = "";
-        decryptedItems.forEach(item => {
-            renderMessageBubble(item.msgId, item.decrypted, item.reactions);
-        });
-
-        refreshIcons();
-        messagesContainer.scrollTop = messagesContainer.scrollHeight;
-    });
-}
-
-function renderMessageBubble(msgId, msg, reactions) {
-    const isMine = msg.senderId === userProfile.uid;
-    const row = document.createElement("div");
-    row.className = `msg-row ${isMine ? "sent" : "received"}`;
-
-    const senderLabel = document.createElement("span");
-    senderLabel.className = "msg-sender";
-    senderLabel.innerText = isMine ? "You" : msg.senderName;
-    row.appendChild(senderLabel);
-
-    const bubble = document.createElement("div");
-    bubble.className = "msg-bubble";
-
-    if (msg.viewOnce) {
-        const pill = document.createElement("div");
-        pill.className = "view-once-pill";
-        pill.innerHTML = isMine
-            ? `<i data-lucide="flame"></i><span>View-Once Secret Sent</span>`
-            : `<i data-lucide="flame"></i><span>Tap to View Secret</span>`;
-        if (!isMine) {
-            pill.addEventListener("click", () => openViewOnceSecret(msgId, msg));
-        }
-        bubble.appendChild(pill);
-    } else if (msg.type === "image") {
-        const img = document.createElement("img");
-        img.src = msg.imageData;
-        img.className = "msg-image";
-        bubble.appendChild(img);
-
-        const minsLeft = Math.max(1, Math.ceil((msg.expiresAt - Date.now()) / 60000));
-        const expTag = document.createElement("span");
-        expTag.className = "expiry-tag";
-        expTag.innerHTML = `<i data-lucide="clock" class="tiny-icon"></i> Deletes in ${minsLeft}m`;
-        bubble.appendChild(expTag);
-    } else {
-        const textNode = document.createElement("div");
-        textNode.innerText = msg.text;
-        bubble.appendChild(textNode);
-    }
-
-    row.appendChild(bubble);
-
-    if (!msg.viewOnce) {
-        const reactStrip = document.createElement("div");
-        reactStrip.className = "reaction-strip";
-        const iconReactions = [
-            { key: "heart", icon: "heart" },
-            { key: "like", icon: "thumbs-up" },
-            { key: "check", icon: "check-circle-2" }
-        ];
-
-        iconReactions.forEach(item => {
-            const usersMap = reactions[item.key] || {};
-            const count = Object.keys(usersMap).length;
-            const chip = document.createElement("button");
-            chip.className = `react-chip ${usersMap[userProfile.uid] ? "active-react" : ""}`;
-            chip.innerHTML = count > 0
-                ? `<i data-lucide="${item.icon}"></i><span>${count}</span>`
-                : `<i data-lucide="${item.icon}"></i>`;
-            chip.style.opacity = count > 0 ? "1" : "0.5";
-            chip.addEventListener("click", () => toggleReaction(msgId, item.key));
-            reactStrip.appendChild(chip);
-        });
-        row.appendChild(reactStrip);
-    }
-
-    const footer = document.createElement("div");
-    footer.className = "msg-footer";
-    const timeStr = new Date(msg.timestamp).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-    footer.innerHTML = `<span>${timeStr}</span>`;
-
-    if (msg.edited) {
-        const editBadge = document.createElement("span");
-        editBadge.className = "edited-badge";
-        editBadge.innerText = "(edited)";
-        editBadge.addEventListener("click", () => showEditHistory(msg));
-        footer.appendChild(editBadge);
-    }
-
-    if (isMine) {
-        const actions = document.createElement("span");
-        actions.className = "msg-actions";
-
-        if (msg.type === "text" && !msg.viewOnce) {
-            const editBtn = document.createElement("button");
-            editBtn.title = "Edit Message";
-            editBtn.innerHTML = `<i data-lucide="pencil" class="tiny-icon"></i>`;
-            editBtn.addEventListener("click", () => {
-                editingMessageId = msgId;
-                editingOldPayload = msg;
-                messageInput.value = msg.text;
-                editBanner.classList.remove("hidden");
-                messageInput.focus();
-                refreshIcons();
-            });
-            actions.appendChild(editBtn);
-        }
-
-        const delBtn = document.createElement("button");
-        delBtn.title = "Delete for Everyone";
-        delBtn.innerHTML = `<i data-lucide="trash-2" class="tiny-icon"></i>`;
-        delBtn.addEventListener("click", () => {
-            if (confirm("Delete this message permanently for everyone?")) {
-                db.ref(`rooms/${activeRoom.roomHash}/messages/${msgId}`).remove();
-            }
-        });
-        actions.appendChild(delBtn);
-        footer.appendChild(actions);
-    }
-
-    row.appendChild(footer);
-    messagesContainer.appendChild(row);
-}
-
-function openViewOnceSecret(msgId, msg) {
-    const modal = document.getElementById("view-once-modal");
-    const body = document.getElementById("view-once-body");
-    body.innerHTML = "";
-
-    if (msg.type === "image") {
-        const img = document.createElement("img");
-        img.src = msg.imageData;
-        body.appendChild(img);
-    } else {
-        const p = document.createElement("p");
-        p.style.fontSize = "1.05rem";
-        p.innerText = msg.text;
-        body.appendChild(p);
-    }
-
-    modal.classList.remove("hidden");
-    refreshIcons();
-
-    document.getElementById("burn-now-btn").onclick = () => {
-        db.ref(`rooms/${activeRoom.roomHash}/messages/${msgId}`).remove();
-        modal.classList.add("hidden");
-        body.innerHTML = "";
-    };
-}
-
-function showEditHistory(msg) {
-    const list = document.getElementById("history-list");
-    list.innerHTML = "";
-
-    (msg.history || []).forEach((item, idx) => {
-        const div = document.createElement("div");
-        div.className = "history-item";
-        const t = new Date(item.editedAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-        div.innerHTML = `<p>${item.text}</p><small>Version ${idx + 1} • Edited at ${t}</small>`;
-        list.appendChild(div);
-    });
-
-    const currentDiv = document.createElement("div");
-    currentDiv.className = "history-item";
-    currentDiv.innerHTML = `<p><strong>${msg.text}</strong></p><small>Current Version</small>`;
-    list.appendChild(currentDiv);
-
-    document.getElementById("history-modal").classList.remove("hidden");
-    refreshIcons();
-}
-
-function toggleReaction(msgId, reactionKey) {
-    const ref = db.ref(`rooms/${activeRoom.roomHash}/messages/${msgId}/reactions/${reactionKey}/${userProfile.uid}`);
-    ref.once("value", snap => {
-        if (snap.exists()) {
-            ref.remove();
-        } else {
-            ref.set(true);
-        }
-    });
-}
-
-function startAutoPurgeWorker(roomHash, token) {
-    if (purgeInterval) clearInterval(purgeInterval);
-    purgeInterval = setInterval(() => {
-        if (token !== activeRoomToken) return;
-        const now = Date.now();
-        db.ref(`rooms/${roomHash}/messages`).once("value", snap => {
-            const data = snap.val();
-            if (!data) return;
-            Object.entries(data).forEach(([id, item]) => {
-                if (item.expiresAt && now >= item.expiresAt) {
-                    db.ref(`rooms/${roomHash}/messages/${id}`).remove();
-                }
-            });
-        });
-    }, 30000);
-}
-
-// Start App
+// Start Application
 initApp();
